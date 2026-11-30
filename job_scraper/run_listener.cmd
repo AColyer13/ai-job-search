@@ -5,7 +5,7 @@ rem A second copy exits at once because the first holds daily\apply_agent.lock.
 setlocal
 set "PATH=C:\Users\adamc\.bun\bin;%PATH%"
 set "PYTHONIOENCODING=utf-8"
-cd /d C:\Users\adamc\Desktop\ai-job-search
+cd /d E:\Projects\ai-job-search
 :loop
 "C:\Users\adamc\AppData\Local\Programs\Python\Python312\python.exe" job_scraper\apply_agent.py listen >> daily\apply_agent.log 2>&1
 ping -n 31 127.0.0.1 >nul
