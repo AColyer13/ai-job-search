@@ -158,7 +158,12 @@ def confirmation_matches(subject, body, company, role=""):
     return all(re.search(r"\b" + re.escape(word) + r"\b", text, re.I) for word in role_words)
 
 
-def find_confirmation(since, company="", creds=None, connect=imaplib.IMAP4_SSL, role=""):
+def imap_connect(host):
+    """Gmail over IMAP with a socket timeout: a stalled read must not freeze the listener for minutes."""
+    return imaplib.IMAP4_SSL(host, timeout=30)
+
+
+def find_confirmation(since, company="", creds=None, connect=imap_connect, role=""):
     """True when a confirmation mail for this company arrived after `since`.
 
     False when the mailbox was read and nothing matched. None when mail could not be read.
@@ -219,7 +224,7 @@ def _confirmation(connect, creds, since, company, role=""):
             pass
 
 
-def fetch_verify_link(since, company="", creds=None, timeout=120, poll=5, connect=imaplib.IMAP4_SSL, sleep=time.sleep):
+def fetch_verify_link(since, company="", creds=None, timeout=120, poll=5, connect=imap_connect, sleep=time.sleep):
     """Wait for the verification link a site (Workday) emailed after `since`. Returns (url, note).
 
     Read-only, and only a Workday link from mail that arrived after the account was created. Nothing else in the
@@ -284,7 +289,7 @@ def _look_link(connect, creds, since, company):
             pass
 
 
-def fetch_code(since, company="", creds=None, timeout=120, poll=5, connect=imaplib.IMAP4_SSL, sleep=time.sleep):
+def fetch_code(since, company="", creds=None, timeout=120, poll=5, connect=imap_connect, sleep=time.sleep):
     """Wait up to `timeout` seconds for a code mailed after `since` (epoch seconds). Returns (code, note).
 
     code is '' when none arrived or mail could not be read; note says why, for the errors log.

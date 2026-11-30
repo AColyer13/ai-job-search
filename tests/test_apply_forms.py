@@ -1031,3 +1031,106 @@ def test_a_state_menu_whose_placeholder_is_glued_to_the_label_is_minnesota(page)
     assert apply_answers.resolve(field, PROFILE, {})[1] == "Minnesota"
     assert af.fill(page, form, {field.key: "Minnesota"}) == {}
     assert page.locator("#st").input_value() == "Minnesota"
+
+
+FILTERED_COUNTRY = """<div><input id="c" role="combobox" aria-controls="lb" aria-expanded="false" autocomplete="off">
+<ul id="lb" role="listbox"></ul><span id="shown">Select...</span></div>
+<script>
+const names = ["Brazil", "Canada", "USA", "Netherlands", "United Kingdom"];
+const box = document.getElementById("c"), lb = document.getElementById("lb");
+function draw() {
+  lb.innerHTML = "";
+  names.filter(n => n.toLowerCase().includes(box.value.toLowerCase())).forEach(n => {
+    const li = document.createElement("li"); li.setAttribute("role", "option"); li.textContent = n;
+    li.onclick = () => { document.getElementById("shown").textContent = n; lb.innerHTML = ""; };
+    lb.appendChild(li);
+  });
+}
+box.addEventListener("input", draw); box.addEventListener("focus", draw); box.addEventListener("click", draw);
+</script>"""
+
+
+def test_a_country_dropdown_that_lists_usa_is_typed_with_its_own_wording(page):
+    """Brex asks "What country are you based in?" and lists "USA". Typing "United States" emptied the list."""
+    page.set_content(FILTERED_COUNTRY)
+    field = af.Field(kind="combobox", label="What country are you based in?", key="what country are you based in",
+                     required=True, options=["Brazil", "Canada", "USA", "Netherlands", "United Kingdom"],
+                     selectors=["#c"])
+    af._fill_one(page, field, "United States")
+    assert page.locator("#shown").inner_text() == "USA"
+
+
+WORKDAY_SIGNUP = """<form onsubmit="event.preventDefault(); this.dataset.sent='yes'">
+  <input type="text" id="input-4" data-automation-id="email">
+  <input type="password" id="input-5" data-automation-id="password">
+  <input type="password" id="input-6" data-automation-id="verifyPassword">
+  <input type="text" name="website" data-automation-id="beecatcher" style="opacity:0">
+  <button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button></form>"""
+
+
+def test_a_workday_signup_email_box_without_type_email_is_filled(page):
+    """Nelnet's Workday sign-up draws email as type=text with only data-automation-id. The agent found no email box and stopped."""
+    page.set_content(WORKDAY_SIGNUP)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "correct horse"}
+    assert af.create_account(page, profile) == "opened"
+    assert page.input_value("[data-automation-id=email]") == profile["email"]
+    assert page.input_value("[data-automation-id=password]") == "correct horse"
+    assert page.input_value("[data-automation-id=verifyPassword]") == "correct horse"
+    assert page.input_value("[data-automation-id=beecatcher]") == ""
+    assert page.locator("form").get_attribute("data-sent") == "yes"
+
+
+WORKDAY_SIGNUP_THEN_SIGNIN = """<header><button data-automation-id="utilityButtonSignIn">Sign In</button></header>
+<form id="f"><input type="text" data-automation-id="email"><input type="password" data-automation-id="password">
+  <input type="password" data-automation-id="verifyPassword">
+  <button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button></form>
+<script>
+document.getElementById('f').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var d = document.createElement('div');
+  d.innerHTML = '<h2>Sign In</h2><input type="text" data-automation-id="email"><input type="password" data-automation-id="password">' +
+                '<div role="button" data-automation-id="signInSubmitButton">Sign In</div>';
+  document.getElementById('f').replaceWith(d);
+  d.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', function () {
+    document.body.innerHTML = '<p>Candidate Home</p>';
+  });
+});
+</script>"""
+
+
+def test_a_workday_signin_page_after_signup_opens_the_email_link_or_signs_in(page):
+    """Nelnet showed plain Sign In after Create Account (no 'check your email' text), so the activation link was never opened."""
+    page.set_content(WORKDAY_SIGNUP_THEN_SIGNIN)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "Correct-horse1!"}
+    asked = []
+    assert af.create_account(page, profile, link_getter=lambda since: asked.append(since) or ("", "")) == "opened"
+    assert asked, "the verification mail was looked for"
+    assert "Candidate Home" in page.inner_text("body")  # signed in with the header's Sign In left alone
+
+
+WORKDAY_SIGNUP_WITH_SIGNIN_LINK = """<div id="v"><h2>Create Account</h2>
+<input type="text" data-automation-id="email"><input type="password" data-automation-id="password">
+<input type="password" data-automation-id="verifyPassword">
+<button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button>
+<a data-automation-id="signInLink" href="#">Already have an account? Sign In</a></div>
+<script>
+document.querySelector('[data-automation-id=signInLink]').addEventListener('click', function (e) {
+  e.preventDefault();
+  document.getElementById('v').innerHTML = '<h2>Sign In</h2><input type="text" data-automation-id="email">' +
+    '<input type="password" data-automation-id="password"><div role="button" data-automation-id="signInSubmitButton">Sign In</div>';
+  document.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', function () {
+    document.body.innerHTML = '<p>Candidate Home</p>';
+  });
+});
+</script>"""
+
+
+def test_an_account_made_on_an_earlier_try_is_signed_in_to_without_waiting_for_a_verification_mail(page):
+    """Nelnet run 2: the agent made the account again and waited on Gmail for a link that never came (it hung)."""
+    page.set_content(WORKDAY_SIGNUP_WITH_SIGNIN_LINK)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "Correct-horse1!"}
+    asked = []
+    result = af.create_account(page, profile, link_getter=lambda since: asked.append(since) or ("", ""), existing=True)
+    assert result == "opened"
+    assert not asked, "no mail was waited for"
+    assert "Candidate Home" in page.inner_text("body")

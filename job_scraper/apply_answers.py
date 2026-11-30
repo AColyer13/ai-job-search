@@ -534,7 +534,9 @@ def standing_answer(field, job=None):
         male = next(o for o in options if normalize_label(o) == "male")
         return male, "profile"  # Male and Female only: he/him
     if re.search(r"\bveteran\b", label, re.I) or re.search(r"\bdisabilit", label, re.I):
-        no = next((o for o in options if re.search(r"\bno\b|not a (protected )?veteran|do not have|don't have|i am not", o, re.I)), None)
+        # "I IDENTIFY AS A VETERAN, JUST NOT A PROTECTED VETERAN" says he is a veteran: never the "no" choice
+        plain = [o for o in options if not re.search(r"identify as (a|one)\b|\bjust not\b", o, re.I)]
+        no = next((o for o in plain if re.search(r"\bno\b|not a (protected )?veteran|do not have|don't have|i am not", o, re.I)), None)
         if no:
             return no, "profile"  # not a veteran, no disability
     if EEO.search(label) or re.search(r"\bpronouns?\b", label, re.I):

@@ -373,11 +373,10 @@ def test_confirmation_email_overrides_a_failed_verification_ui(env, monkeypatch)
 
 def test_submit_exception_quarantines_instead_of_allowing_requeue(env):
     agent, _, forms, job = make_agent(env, BASIC)
-    agent.prepare(job)
     def broken(*args, **kwargs):
         raise ConnectionError('connection lost after click')
     forms.submit = broken
-    agent.submit_job(job)
+    agent.prepare(job)
     assert job['submission_unconfirmed'] is True
     assert agent.queue([{**job, 'url': 'https://another.example/job'}]) == []
 
@@ -418,7 +417,7 @@ def test_autonomous_robot_check_does_not_open_a_manual_helper(env):
 
 def test_a_finished_job_does_not_hold_up_the_next_one(env):
     agent, tg, forms, job = make_agent(env, BASIC)
-    second = dict(job, id="j2", url=URL + "4", status="queued", answers={}, fields={}, drafts={}, pending=[])
+    second = dict(job, id="j2", title="Solutions Consultant", url=URL + "4", status="queued", answers={}, fields={}, drafts={}, pending=[])
     agent.jobs["j2"] = second
     assert agent.advance() is True and job["status"] == "applied" and second["status"] == "queued"
     assert agent.advance() is True and second["status"] == "applied"
@@ -427,7 +426,7 @@ def test_a_finished_job_does_not_hold_up_the_next_one(env):
 
 def test_an_unanswered_question_does_not_stall_the_queue(env):
     agent, tg, forms, job = make_agent(env, BASIC + [field("who referred you", "text", "Who referred you?")])
-    second = dict(job, id="j2", url=URL + "4", status="queued", answers={}, fields={}, drafts={}, pending=[])
+    second = dict(job, id="j2", title="Solutions Consultant", url=URL + "4", status="queued", answers={}, fields={}, drafts={}, pending=[])
     agent.jobs["j2"] = second
     assert agent.advance() is True and job["status"] == "applied"
     assert agent.advance() is True and second["status"] == "applied"
@@ -644,6 +643,60 @@ def test_a_lump_sum_apply_elsewhere_marks_the_state_applied(env):
     assert agent.reconcile() == 1
     assert job["status"] == "applied" and job["note"] == "applied elsewhere"
     assert forms.submitted == 0
+
+
+@pytest.mark.parametrize("action", ["prepare", "submit_job", "reconcile"])
+def test_queued_job_is_stopped_after_external_application_with_new_url(env, action):
+    agent, _, forms, job = make_agent(env, BASIC)
+    env.entries["receipt"] = {"url": "gmail:receipt", "company": "Acme Inc.",
+                              "title": "Engineer", "status": "applied", "applied_by": "Adam"}
+    getattr(agent, action)(*(() if action == "reconcile" else (job,)))
+    assert job["status"] == "applied"
+    assert forms.submitted == 0 and forms.filled == []
+    assert env.logged == []
+
+
+def test_greenhouse_alias_blocks_even_when_title_changed(env):
+    agent, _, _, job = make_agent(env, BASIC)
+    agent.jobs.clear()
+    env.entries["receipt"] = {"url": "https://www.jamf.com/careers/?gh_jid=6254227004",
+                              "company": "Jamf", "title": "Old title", "status": "applied"}
+    candidate = {**job, "company": "Jamf", "title": "New title",
+                 "url": "https://job-boards.greenhouse.io/embed/job_app?for=jamf&token=6254227004"}
+    assert agent.queue([candidate]) == []
+    candidate["url"] = "https://job-boards.greenhouse.io/jamf/jobs/6253670004"
+    assert len(agent.queue([candidate])) == 1
+
+
+def test_receipt_arriving_during_fill_prevents_submit(env):
+    agent, _, forms, job = make_agent(env, BASIC)
+    original_fill = forms.fill
+
+    def fill(*args):
+        env.entries["receipt"] = {"url": URL, "status": "applied"}
+        return original_fill(*args)
+
+    forms.fill = fill
+    agent.submit_job(job)
+    assert job["status"] == "applied" and forms.submitted == 0
+
+
+def test_resolved_form_matches_previously_applied_posting(env):
+    agent, _, forms, job = make_agent(env, BASIC)
+    env.entries["receipt"] = {"url": URL, "status": "applied"}
+    job["url"] = "https://aggregator.example/new-title"
+    discover = forms.discover
+    forms.discover = lambda page, url: discover(page, URL)
+    agent.submit_job(job)
+    assert job["status"] == "applied"
+    assert forms.filled == [] and forms.submitted == 0
+
+
+def test_already_applied_job_cannot_be_submitted_directly(env):
+    agent, _, forms, job = make_agent(env, BASIC)
+    job["status"] = "applied"
+    agent.submit_job(job)
+    assert forms.submitted == 0 and forms.filled == []
 
 
 def test_a_free_text_question_spawns_an_agent_and_the_answer_goes_to_telegram(env):
@@ -1075,3 +1128,94 @@ def test_a_form_question_is_not_read_as_a_job_requirement(env):
     agent, tg, forms, job = regrade_agent(env, posting, fields=BASIC + [clearance])
     agent.advance()
     assert job["status"] == "applied" and forms.submitted == 1
+
+
+def test_a_workday_password_without_a_special_character_is_replaced(env):
+    agent, _tg, _forms, _job = make_agent(env, BASIC)
+    url = "https://acme.wd1.myworkdayjobs.com/x/job/y"
+    accounts = env.tmp / "apply_accounts.json"
+    accounts.write_text(json.dumps({"acme.wd1.myworkdayjobs.com": "Abcdefgh1234567890abcd",
+                                    "boards.example.com": "Abcdefgh1234567890abcd"}), encoding="utf-8")
+    fresh = agent.site_password(url)
+    assert apply_agent.password_meets_rules(fresh)
+    assert agent.site_password(url) == fresh  # kept once made
+    assert agent.site_password("https://boards.example.com/j") == "Abcdefgh1234567890abcd"  # other sites untouched
+    assert apply_agent.password_meets_rules(apply_agent.new_site_password())
+
+
+WORKDAY_URL = "https://nelnet.wd1.myworkdayjobs.com/MyNelnet/job/Remote/Solutions-Consultant_R1"
+
+
+def _workday_agent(env, monkeypatch, outcome):
+    agent, tg, forms, job = make_agent(env, [])
+    job["url"] = WORKDAY_URL
+    seen = {}
+    monkeypatch.setattr(apply_agent.workday, "wait_wizard", lambda page, seconds=15: True)
+
+    def run(page, resolver, resume, submit=True, on_step=None):
+        seen["submit"], seen["resume"] = submit, resume
+        if on_step:
+            on_step((1, 3, "My Information"))
+            on_step((3, 3, "Review"))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(apply_agent.workday, "run", run)
+    return agent, job, seen, tg
+
+
+def test_a_workday_job_goes_through_the_step_by_step_handler_and_is_logged(env, monkeypatch):
+    agent, job, seen, _ = _workday_agent(env, monkeypatch, ("submitted", ""))
+    agent.prepare(job)
+    assert job["status"] == "applied" and seen["submit"] is True and seen["resume"] == env.profile["resume_pdf"]
+    assert env.logged and env.logged[0][0] == "applied"
+
+
+def test_a_workday_step_that_will_not_continue_is_handed_back_with_the_reason(env, monkeypatch):
+    agent, job, _, _ = _workday_agent(env, monkeypatch, ("invalid", "step 2 (My Experience) would not continue: Error: Job Title is required"))
+    agent.prepare(job)
+    assert job["status"] == "handed_off" and "Job Title is required" in job["reason"]
+
+
+def test_a_workday_rule_to_move_on_is_not_applied(env, monkeypatch):
+    agent, job, _, _ = _workday_agent(env, monkeypatch, apply_agent.workday.WizardGiveUp("Adam: a required GPA means move on from the job"))
+    agent.prepare(job)
+    assert job["status"] == "handed_off" and "GPA" in job["reason"]
+
+
+def test_a_workday_dry_run_stops_on_review(env, monkeypatch):
+    agent, job, seen, _ = _workday_agent(env, monkeypatch, ("dry", "Review"))
+    agent.dry_run = True
+    agent.prepare(job)
+    assert job["status"] == "dry_run" and seen["submit"] is False
+
+
+def test_only_workday_links_use_the_handler():
+    assert apply_agent.Agent.is_workday({"url": WORKDAY_URL})
+    assert apply_agent.Agent.is_workday({"url": "https://x.wd5.myworkdaysite.com/recruiting/x/y"})
+    assert not apply_agent.Agent.is_workday({"url": "https://boards.greenhouse.io/a/jobs/1"})
+
+
+def test_has_account_is_true_only_when_a_password_was_kept_for_that_host(tmp_path):
+    agent = apply_agent.Agent(None, state_path=tmp_path / "state.json", bank_path=tmp_path / "bank.json")
+    url = "https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/1"
+    assert not agent.has_account(url)
+    (tmp_path / "apply_accounts.json").write_text('{"acme.wd1.myworkdayjobs.com": "Correct-horse1!"}', encoding="utf-8")
+    assert agent.has_account(url)
+    assert not agent.has_account("https://other.wd1.myworkdayjobs.com/x")
+
+
+def test_a_workday_page_that_says_already_applied_is_logged_as_applied_not_as_a_failure(env, monkeypatch):
+    agent, job, seen, _ = _workday_agent(env, monkeypatch, ("submitted", ""))
+
+    class Page:
+        url = WORKDAY_URL
+
+        def inner_text(self, sel, timeout=0):
+            return "Solutions Consultant\nYou've already applied for this job.\nView My Applications"
+
+    assert agent._reread(Page(), job) is None
+    assert job["status"] == "applied"
+    assert env.logged and env.logged[0][0] == "applied"
+    assert not seen, "the wizard was never run"

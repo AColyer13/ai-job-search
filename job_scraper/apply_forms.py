@@ -320,6 +320,10 @@ def _click_named(page, pattern, roles=("link", "button")):
     return False
 
 
+# Workday draws its email box as type=text with only data-automation-id="email"; a hidden "beecatcher" trap input sits beside it.
+EMAIL_INPUT = ("input[type=email], input[name*=email i], input[autocomplete=email], "
+               "input[data-automation-id=email], input[aria-label*=email i]")
+
 EMAIL_LINK_PAGE = re.compile(
     r"check your email|verification link|verify your email|sent you an email|activate your account|email (has been|was) sent",
     re.I,
@@ -353,7 +357,7 @@ def _sign_in(page, profile):
     email = (profile or {}).get("email") or ""
     password = (profile or {}).get("account_password") or ""
     try:
-        emails = page.locator("input[type=email], input[name*=email i]")
+        emails = page.locator(EMAIL_INPUT)
         passwords = page.locator("input[type=password]")
         if emails.count() and passwords.count() and email and password:
             emails.first.fill(email, timeout=4000)
@@ -362,15 +366,61 @@ def _sign_in(page, profile):
         return "stuck"
     if _robotish(page):
         return "captcha"
-    _click_named(page, re.compile(r"^\s*(sign in|log in)\s*$", re.I), ("button",))
-    page.wait_for_timeout(600)
+    try:  # Workday: its own submit button, because the header also has a "Sign In" button
+        page.locator("[data-automation-id=signInSubmitButton]").first.click(timeout=3000, force=True)
+    except Exception:  # noqa: BLE001
+        _click_named(page, re.compile(r"^\s*(sign in|log in)\s*$", re.I), ("button",))
+    page.wait_for_timeout(1500)
+    for _ in range(24):  # up to 12 s for the login to finish: the password box goes away when it does
+        try:
+            if not page.locator("input[type=password]:visible").count():
+                break
+        except Exception:  # noqa: BLE001
+            break
+        page.wait_for_timeout(500)
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:  # noqa: BLE001
+        pass
     return "captcha" if _robotish(page) else "opened"
+
+
+def _settle(page, before="", seconds=6):
+    """Wait out a page that is reloading after a click (Workday blanks, then draws Sign In 2-3 seconds later).
+
+    Returns once the page text differs from `before` and a form or a "check your email" message is showing, or after `seconds`.
+    """
+    page.wait_for_timeout(600)
+    for _ in range(int(seconds * 2)):
+        text = _body_text(page) or ""
+        try:
+            drawn = page.locator("input:visible, textarea:visible").count() > 0
+        except Exception:  # noqa: BLE001
+            drawn = False
+        if text != before and (drawn or EMAIL_LINK_PAGE.search(text)):
+            return
+        page.wait_for_timeout(500)
+
+
+def _is_sign_in_page(page):
+    """A Sign In form (one password box, no create-account button): where Workday lands after signup until the email link is opened."""
+    try:
+        return (page.locator("input[type=password]").count() == 1
+                and not page.locator("[data-automation-id=createAccountSubmitButton]").count()
+                and bool(re.search(r"\bsign in\b", _body_text(page), re.I)))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _open_email_link(page, profile, link_getter):
     """Workday emails a link instead of a code. Open that link, then sign in if the page asks."""
-    url, _note = link_getter(time.time() - 30)
+    url, _note = link_getter(time.time() - 600)  # a link from an earlier try on this account still works
     if not url:
+        # No email: the account may already be verified, so try signing in once before giving up.
+        if _is_sign_in_page(page):
+            _sign_in(page, profile)
+            if not _is_sign_in_page(page):
+                return "captcha" if _robotish(page) else "opened"
         return "unverified"
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
@@ -384,15 +434,33 @@ def _open_email_link(page, profile, link_getter):
     return _sign_in(page, profile)
 
 
-def create_account(page, profile, code_getter=None, link_getter=None):
+def _sign_in_to_existing(page, profile):
+    """An account was made on an earlier try: open the Sign In view and sign in. True when the password box went away."""
+    try:
+        link = page.locator("[data-automation-id=signInLink]")
+        if link.count():
+            link.first.click(timeout=4000, force=True)
+            page.wait_for_timeout(1500)
+        if page.locator("input[type=password]:visible").count() != 1 or page.locator("[data-automation-id=createAccountSubmitButton]:visible").count():
+            return False
+        _sign_in(page, profile)
+        return not page.locator("input[type=password]:visible").count()
+    except Exception:  # noqa: BLE001 - fall back to making the account
+        return False
+
+
+def create_account(page, profile, code_getter=None, link_getter=None, existing=False):
     """Open Create account (or apply as a guest) and submit it with Adam's email.
 
+    `existing` means an account was made on an earlier try, so signing in comes first.
     Returns 'opened' when the next page can be read, 'captcha' when a robot check is in the way,
     'unverified' when a verification email did not arrive, or 'stuck' when there is no signup form to fill.
     This never solves a CAPTCHA. A Workday verification link is opened from Adam's own mailbox.
     """
     if _robotish(page):
         return "captcha"
+    if existing and _sign_in_to_existing(page, profile):
+        return "captcha" if _robotish(page) else "opened"
     if _click_named(page, re.compile(r"apply without|continue as guest|without an account|apply as guest", re.I), ("link", "button")):
         return "captcha" if _robotish(page) else "opened"
     # A link only. The submit button is clicked after the fields are filled.
@@ -404,7 +472,7 @@ def create_account(page, profile, code_getter=None, link_getter=None):
     if not email or not password:
         return "stuck"
     try:
-        emails = page.locator("input[type=email], input[name*=email i]")
+        emails = page.locator(EMAIL_INPUT)
         passwords = page.locator("input[type=password]")
         if not emails.count() or not passwords.count():
             return "stuck"
@@ -422,12 +490,13 @@ def create_account(page, profile, code_getter=None, link_getter=None):
         return "stuck"
     if _robotish(page):
         return "captcha"
+    before = _body_text(page) or ""
     if not _click_named(page, re.compile(r"create account|sign up|register|continue", re.I), ("button",)):
         try:
             page.locator("button[type=submit], input[type=submit]").first.click(timeout=4000)
         except Exception:  # noqa: BLE001
             return "stuck"
-    page.wait_for_timeout(600)
+    _settle(page, before)
     if _robotish(page):
         return "captcha"
     if code_getter and blocker_on_page(page) == "email verification code":
@@ -435,7 +504,7 @@ def create_account(page, profile, code_getter=None, link_getter=None):
         if code and enter_code(page, code):
             _click_named(page, re.compile(r"submit|continue|verify", re.I))
         return "opened"
-    if link_getter and EMAIL_LINK_PAGE.search(_body_text(page) or ""):
+    if link_getter and (EMAIL_LINK_PAGE.search(_body_text(page) or "") or _is_sign_in_page(page)):
         return _open_email_link(page, profile, link_getter)
     return "opened"
 
@@ -919,11 +988,14 @@ def _visible_options(page, field_selector):
 def _fill_combobox(page, f, value):
     box = page.locator(f.selectors[0]).first
     box.click(timeout=4000)
-    page.keyboard.type(str(value)[:40], delay=25)
+    # Type the form's own wording when the list read earlier knows it. Brex lists "USA", so typing
+    # "United States" filtered the list to nothing and the dropdown stayed on "Select...".
+    typed_value = best_option(f.options, value) or value
+    page.keyboard.type(str(typed_value)[:40], delay=25)
     page.wait_for_timeout(700)
     options = _visible_options(page, f.selectors[0])
     texts = [t.strip() for t in options.all_inner_texts()]
-    pick = best_option(texts, value) or (texts[0] if texts and f.key.startswith(("location", "current location", "home location", "your location")) else None)
+    pick = best_option(texts, typed_value) or best_option(texts, value) or (texts[0] if texts and f.key.startswith(("location", "current location", "home location", "your location")) else None)
     if pick is None:
         page.keyboard.press("Enter")
         try:

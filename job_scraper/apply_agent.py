@@ -35,6 +35,7 @@ import re
 import secrets
 import sys
 import time
+import types
 import urllib.parse
 from datetime import date, datetime
 from pathlib import Path
@@ -46,6 +47,7 @@ import apply_forms  # noqa: E402
 import daily_digest  # noqa: E402
 import mail_codes  # noqa: E402
 import telegram_notify  # noqa: E402
+import workday  # noqa: E402
 from state_store import StateError, load_state  # noqa: E402
 from posting_text import greenhouse_form_url  # noqa: E402
 
@@ -73,6 +75,19 @@ def setting(name, default=""):
     if value in (None, ""):
         value = os.environ.get(name)
     return default if value in (None, "") else value
+
+
+def password_meets_rules(pw):
+    """Lower, upper, digit, a special character and 8+ long: the rule Workday and most account pages share."""
+    return (len(pw or "") >= 8 and bool(re.search(r"[a-z]", pw)) and bool(re.search(r"[A-Z]", pw))
+            and bool(re.search(r"\d", pw)) and bool(re.search(r"[^A-Za-z0-9]", pw)))
+
+
+def new_site_password():
+    while True:
+        pw = secrets.token_urlsafe(14) + secrets.choice("!#$%&*?") + secrets.choice("0123456789")
+        if password_meets_rules(pw):
+            return pw
 
 
 def email_code_getter(job):
@@ -182,6 +197,43 @@ def load_log_entries():
     return applied_log.load_log()
 
 
+def application_keys(job):
+    """Posting identities across source, employer and resolved application URLs."""
+    keys = set()
+    for field in ("url", "form_url"):
+        url = job.get(field)
+        if not url:
+            continue
+        raw = urllib.parse.urlparse(url)
+        kept = [(k, v) for k, v in urllib.parse.parse_qsl(raw.query)
+                if k == "gh_jid" or not apply_forms.TRACKING_PARAMS.match(k)]
+        clean = urllib.parse.urlunparse(raw._replace(
+            path=raw.path.rstrip("/"), query=urllib.parse.urlencode(sorted(kept)), fragment=""))
+        keys.add(("url", clean))
+        parts = urllib.parse.urlparse(clean)
+        query = urllib.parse.parse_qs(parts.query)
+        host = (parts.hostname or "").lower()
+        greenhouse = host == "greenhouse.io" or host.endswith(".greenhouse.io")
+        posting = query.get("gh_jid", [None])[0]
+        if greenhouse:
+            match = re.search(r"/jobs/(\d+)", parts.path)
+            posting = query.get("token", [None])[0] or (match.group(1) if match else posting)
+        if posting and posting.isdigit():
+            keys.add(("greenhouse", posting))
+        if host in ("jobs.lever.co", "jobs.ashbyhq.com"):
+            path = re.sub(r"/(apply|application)$", "", parts.path.rstrip("/"))
+            keys.add((host, path))
+    return keys
+
+
+def same_application(job, other):
+    if application_keys(job) & application_keys(other):
+        return True
+    left = daily_digest.pipeline_dedupe_key(job)
+    right = daily_digest.pipeline_dedupe_key(other)
+    return left is not None and right is not None and left[:2] == right[:2]
+
+
 def store_fit(url):
     """Today's grade for a job in the daily store ('high', 'medium', 'low'), or None when it is not there.
     The scorer improves, so a job queued under an older grade can turn out to be low."""
@@ -274,6 +326,13 @@ def log_result(job, status, reason=None, cover_letter=None, note=None, resume=No
 
 
 # ---------------------------------------------------------------- the agent
+
+def workday_page_text(page):
+    try:
+        return page.inner_text("body", timeout=3000) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
 
 class Agent:
     def __init__(self, tg, state_path=None, forms=apply_forms, runner=agent_runner.run_agent,
@@ -409,6 +468,9 @@ class Agent:
                 continue
             jid = job_id(url)
             identity = daily_digest.pipeline_dedupe_key(j)
+            if any(e.get("status") == "applied" and same_application({**j, "url": url}, e)
+                   for e in list(entries.values()) + list(self.jobs.values())):
+                continue
             if (jid in self.jobs or daily_digest._key(url) in applied
                     or identity is not None and (identity in handled or identity[:2] in uncertain_roles
                                                  or identity[:2] in applied_roles)):
@@ -511,18 +573,35 @@ class Agent:
                  + ("" if logged else "\n⚠ I could not write it to the applied log."))
         self.save()
 
+    def _accounts_path(self):
+        return Path(self.bank_path).with_name("apply_accounts.json") if self.bank_path else (daily_digest.DAILY / "apply_accounts.json")
+
+    def has_account(self, url):
+        """True when a password is already kept for this site: an account was made there on an earlier try."""
+        host = urllib.parse.urlparse(url or "").netloc.lower() or "account"
+        try:
+            data = json.loads(self._accounts_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and bool(data.get(host)) and not (
+            "myworkdayjobs.com" in host and not password_meets_rules(data.get(host)))
+
     def site_password(self, url):
         """The password this site's account was created with. One per host, kept out of git in daily/."""
         host = urllib.parse.urlparse(url or "").netloc.lower() or "account"
-        path = Path(self.bank_path).with_name("apply_accounts.json") if self.bank_path else (daily_digest.DAILY / "apply_accounts.json")
+        path = self._accounts_path()
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
         if not isinstance(data, dict):
             data = {}
-        if not data.get(host):
-            data[host] = secrets.token_urlsafe(16)
+        stored = data.get(host)
+        # Workday refuses a password without lower, upper, digit and a special character, and shows no account page, so a
+        # stored password missing one never made an account there. Replace it; other sites keep what they were given.
+        weak_workday = bool(stored) and "myworkdayjobs.com" in host and not password_meets_rules(stored)
+        if not stored or weak_workday:
+            data[host] = new_site_password()
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return data[host]
@@ -531,9 +610,10 @@ class Agent:
         creator = getattr(self.forms, "create_account", None)
         if creator is None:
             return "stuck"  # a test double, or a page the reader cannot sign up on
+        existing = self.has_account(job.get("url") or "")  # before site_password makes one: an account made earlier is signed in to, not made again
         profile["account_password"] = self.site_password(job.get("url") or "")
         try:
-            return creator(page, profile, code_getter=email_code_getter(job), link_getter=email_link_getter(job))
+            return creator(page, profile, code_getter=email_code_getter(job), link_getter=email_link_getter(job), existing=existing)
         except Exception as e:  # noqa: BLE001
             self.note_error("create_account", e, job)
             return "stuck"
@@ -550,12 +630,75 @@ class Agent:
                 return None
             if outcome == "opened":
                 try:
-                    return self.forms.discover(page, getattr(page, "url", None) or job["url"])
+                    return self._reread(page, job)
                 except self.forms.FormError as again:
                     self.handoff(job, str(again), attempted="closed or gone" not in str(again))
                     return None
         self.handoff(job, text, attempted="closed or gone" not in text)
         return None
+
+    @staticmethod
+    def is_workday(job):
+        return bool(re.search(r"myworkdayjobs\.com|myworkdaysite\.com", (job or {}).get("url") or "", re.I))
+
+    def _reread(self, page, job):
+        """Read the page again after signing in. A Workday application is a wizard the one-page reader cannot read,
+        so it gets a stand-in form and `workday_apply` takes it from there."""
+        if self.is_workday(job) and re.search(r"already applied for this job", workday_page_text(page), re.I):
+            # Workday's own page says an application is on file (an earlier run sent it): that is a sent application, never a new one
+            self.finish_submit(job, "submitted", "Workday says this job was already applied for")
+            return None
+        if self.is_workday(job) and workday.wait_wizard(page):
+            return types.SimpleNamespace(blocker="", fields=[], url=getattr(page, "url", "") or job["url"])
+        return self.forms.discover(page, getattr(page, "url", None) or job["url"])
+
+    def workday_apply(self, job):
+        """Workday: sign in (or sign up), then fill the steps one by one and press Submit on Review."""
+        if self.stop_if_applied(job):
+            return
+        self.set_status(job, "submitting")
+        profile = dict(self.profile or apply_answers.load_profile())
+        if not Path(profile["resume_pdf"]).exists():
+            return self.handoff(job, f"The resume PDF is missing: {profile['resume_pdf']}")
+        bank = apply_answers.load_bank(self.bank_path)
+        standard = apply_answers.standard_answers()
+        reached_review = False
+        try:
+            with self.browser() as page:
+                form = self._open_application(page, job, profile)
+                if form is None:
+                    return None
+                if not workday.wait_wizard(page):
+                    return self.handoff(job, "The Workday application steps did not open.", attempted=True)
+                if self.stop_if_applied(job):
+                    return
+                resolver = workday.make_resolver(
+                    profile, bank, standard, job, runner=self.runner,
+                    record=lambda f, text, why: self._keep_generated(job, f, text, why))
+
+                def on_step(step):
+                    nonlocal reached_review
+                    if re.search(r"review", step[2], re.I) or step[0] == step[1]:
+                        reached_review = True
+
+                status, detail = workday.run(page, resolver, profile["resume_pdf"], submit=not self.dry_run, on_step=on_step)
+                self.forms.screenshot(page, self.shot_dir / f"{job['id']}-after.png")
+        except workday.WizardGiveUp as e:
+            return self.handoff(job, f"{e}")
+        except self.forms.FormError as e:
+            return self.handoff(job, f"Submit stopped: {e}")
+        except Exception as e:  # noqa: BLE001
+            if reached_review and not self.dry_run:
+                job["submission_unconfirmed"] = True
+            self.note_error("workday", e, job)
+            return self.handoff(job, f"Something broke in the Workday steps ({type(e).__name__}). "
+                                + ("Check your email for a confirmation before applying again." if reached_review else ""))
+        if status == "dry":
+            self.set_status(job, "dry_run")
+            return self.say(f"Dry run for {self.title_of(job)}: every Workday step filled and Review was reached. Nothing was submitted.")
+        if status == "invalid":
+            return self.handoff(job, f"Workday did not accept it: {clip(detail, 220)}")
+        self.finish_submit(job, status, detail)
 
     def _pass_account_wall(self, page, job, profile, form):
         """A login wall is signed up for. A password field on the application itself is filled. A CAPTCHA is left for later."""
@@ -581,9 +724,11 @@ class Agent:
             self.handoff(job, f"The page needs a human step ({form.blocker}).")
             return None
         try:
-            form = self.forms.discover(page, getattr(page, "url", None) or job["url"])
+            form = self._reread(page, job)
         except self.forms.FormError as e:
             self.handoff(job, str(e), attempted="closed or gone" not in str(e))
+            return None
+        if form is None:
             return None
         if form.blocker and not ROBOT_CHECK.search(form.blocker):
             self.handoff(job, f"The page needs a human step ({form.blocker}).")
@@ -625,17 +770,23 @@ class Agent:
 
     # ---- step 1 and 2: read the form, fill in what we know, draft, ask
     def prepare(self, job):
+        if self.stop_if_applied(job):
+            return
         self.set_status(job, "preparing")
         profile = dict(self.profile or apply_answers.load_profile())
         bank = apply_answers.load_bank(self.bank_path)
         if not Path(profile["resume_pdf"]).exists():
             return self.handoff(job, f"The resume PDF is missing: {profile['resume_pdf']}")
+        if self.is_workday(job):
+            return self.send_now(job)  # its steps are read and answered as they come, in workday_apply
         try:
             with self.browser() as page:
                 form = self._open_application(page, job, profile)
                 if form is None:
                     return None
                 job["form_url"] = form.url
+                if self.stop_if_applied(job):
+                    return
                 if form.blocker and ROBOT_CHECK.search(form.blocker):
                     return self.handoff(job, ROBOT_STOP)
                 low = regrade_from_page(job, form)
@@ -816,6 +967,10 @@ class Agent:
         return "\n".join(lines)
 
     def submit_job(self, job):
+        if self.stop_if_applied(job):
+            return
+        if self.is_workday(job):
+            return self.workday_apply(job)
         self.set_status(job, "submitting")
         answers = job["answers"]
         shots = self.shot_dir
@@ -823,6 +978,9 @@ class Agent:
         try:
             with self.browser() as page:
                 form = self.forms.discover(page, job["url"])
+                job["form_url"] = form.url
+                if self.stop_if_applied(job):
+                    return
                 if form.blocker and ROBOT_CHECK.search(form.blocker):
                     return self.handoff(job, ROBOT_STOP)
                 elif form.blocker and re.search(r"account|login|sign in", form.blocker, re.I):
@@ -848,6 +1006,8 @@ class Agent:
                 if form.blocker:
                     status, detail = "blocked", form.blocker
                 else:
+                    if self.stop_if_applied(job):
+                        return
                     submission_started = True
                     status, detail = self.forms.submit(page, code_getter=email_code_getter(job))
                     self.forms.screenshot(page, shots / f"{job['id']}-after.png")
@@ -969,18 +1129,30 @@ class Agent:
             rows.append(f"\n<b>{esc(clip(e['question'], 90))}</b> ({esc(e['source'])}, {e['date']})\n{esc(clip(e['answer'], 220))}")
         return "\n".join(rows)
 
+    def stop_if_applied(self, job, entries=None):
+        """Refresh receipts even for jobs queued before an external application."""
+        entries = self.log_entries() if entries is None else entries
+        known = list(entries.values()) + list(self.jobs.values())
+        if job.get("status") == "applied":
+            return True
+        if any(other is not job and other.get("status") == "applied"
+               and same_application(job, other) for other in known):
+            job["note"] = "applied elsewhere"
+            job.pop("submission_unconfirmed", None)
+            self.set_status(job, "applied")
+            return True
+        return False
+
     def reconcile(self):
         """Mark state records done when the applied log says the job was applied to by someone else.
 
         A lump-sum run by another AI (or Adam, by hand) logs the job `applied`. This agent must not offer
         or submit it again, and the job leaves the unsent bucket because the log entry itself moved.
         """
-        done = {daily_digest._key(e.get("url")) for e in self.log_entries().values() if e.get("status") == "applied"}
+        entries = self.log_entries()
         changed = 0
         for job in self.jobs.values():
-            if job["status"] != "applied" and daily_digest._key(job["url"]) in done:
-                job["status"], job["updated"], job["note"] = "applied", self.now(), "applied elsewhere"
-                job.pop("submission_unconfirmed", None)
+            if job["status"] != "applied" and self.stop_if_applied(job, entries):
                 changed += 1
         if changed:
             self.save()
