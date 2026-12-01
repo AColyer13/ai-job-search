@@ -103,7 +103,7 @@ class Runner:
 def env(tmp_path):
     resume = tmp_path / "resume.pdf"
     resume.write_bytes(b"%PDF")
-    profile = {**apply_answers.DEFAULT_PROFILE, "resume_pdf": str(resume)}
+    profile = {**apply_answers.DEFAULT_PROFILE, "resume_pdf": str(resume), "resume_pdf_sales": ""}  # no file outside tmp
     logged = []
     return SimpleNamespace(tmp=tmp_path, profile=profile, logged=logged, entries={}, fits={},
                            log=lambda job, status, **kw: logged.append((status, kw)) or True)
@@ -598,7 +598,7 @@ def test_fit_jobs_on_other_sites_are_queued_like_any_other_with_one_message(env,
     monkeypatch.setattr(applied_log, "load_log", lambda path=None: {})
     agent, tg, *_ = make_agent(env, BASIC)
     agent.jobs.clear()
-    cands = [{"url": URL, "title": "A", "company": "Acme", "fit": "medium"},
+    cands = [{"url": URL, "title": "A", "company": "Acme", "fit": "medium", "entry_evidence": True},
              {"url": "https://acme.wd1.myworkdayjobs.com/x", "title": "B", "company": "Acme", "fit": "high"},
              {"url": URL + "7", "title": "Low", "fit": "low"}]
     added = agent.queue(cands)
@@ -736,7 +736,8 @@ def test_the_queue_message_lists_every_job_and_promises_no_hand_off_by_link(env)
     agent, tg, forms, job = make_agent(env, BASIC)
     agent.jobs.clear()
     cands = [{"title": "Eng A", "company": "Acme", "fit": "high", "url": URL},
-             {"title": "Eng B", "company": "Beta", "fit": "medium", "url": "https://acme.wd1.myworkdayjobs.com/x/job/1"}]
+             {"title": "Eng B", "company": "Beta", "fit": "medium", "entry_evidence": True,
+              "url": "https://acme.wd1.myworkdayjobs.com/x/job/1"}]
     agent.queue(cands)
     message = tg.sent[-1][0]
     assert "I'm trying 2 applications" in message and "apply by hand" not in message

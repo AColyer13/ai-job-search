@@ -54,9 +54,16 @@ def audit(entries=None, jobs=None, tracker_rows=None, now=None):
     tracker_keys = {(pipeline.company_key(r.get("company")), pipeline._norm_words(r.get("role"))) for r in rows}
     tracker_urls = {r.get("source") for r in rows if r.get("source")}
 
+    # The same job is often logged under another link (the board's page, the employer's form), so a job with no
+    # link match is looked up by employer and role, the way the no-repeat rule matches.
+    applied_roles = {(pipeline.company_key(e.get("company")), pipeline._norm_words(e.get("title"))): e
+                     for e in entries.values() if e.get("status") == "applied"}
+
     for job in jobs.values():
         name = f"{job.get('title') or 'Untitled'} at {job.get('company') or 'unknown'}"
         entry = logged.get(daily_digest._key(job.get("url")))
+        if not entry or entry.get("status") != "applied":
+            entry = applied_roles.get((pipeline.company_key(job.get("company")), pipeline._norm_words(job.get("title")))) or entry
         if job.get("status") == "applied" and not job.get("note") == "applied elsewhere":
             if not entry or entry.get("status") != "applied":
                 problems.append(f"SENT BUT NOT LOGGED: {name} is applied in the agent's state but not in the applied log")

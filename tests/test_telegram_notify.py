@@ -165,3 +165,8 @@ def test_failed_send_keeps_notices_for_next_summary(tmp_path):
     assert telegram_notify.take_notices(path=outbox) == ["one"]  # taken, send "failed", done_notices not called
     telegram_notify.queue_notice("two", path=outbox)
     assert telegram_notify.take_notices(path=outbox) == ["one", "two"]
+
+
+def test_the_tests_never_touch_the_real_outbox():
+    # conftest.py points the outbox at a temp folder for every test.
+    assert telegram_notify.OUTBOX_PATH.parent != telegram_notify.daily_digest.DAILY

@@ -77,6 +77,71 @@ def setting(name, default=""):
     return default if value in (None, "") else value
 
 
+# A site that answered the last ROBOT_RUN jobs with a robot check is not opened again until the newest of those
+# checks is ROBOT_RUN_DAYS old; then one job is tried, and another check closes it for another week. The site's
+# name never decides this, only what its pages did (2026-11-30: himalayas.app 85 robot checks, jobleads.com 37 of
+# 39; replaying the log, the rule skips about 150 page opens and no application that went through). The run has
+# to span ROBOT_RUN_FIRMS employers, so one employer's captcha does not close Greenhouse to everyone else.
+ROBOT_RUN, ROBOT_RUN_DAYS, ROBOT_RUN_FIRMS = 5, 7, 3
+ROBOT_SITE_MARK = "in a row on this site"
+
+
+def site_of(url):
+    host = (urllib.parse.urlparse(url or "").netloc or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def robot_walled(url, entries, today=None):
+    """The site's host when its last ROBOT_RUN opened jobs all met a robot check, the newest within ROBOT_RUN_DAYS."""
+    import pipeline
+    host = site_of(url)
+    if not host:
+        return ""
+    rows = []
+    for e in entries:
+        reason = e.get("reason") or ""
+        if site_of(e.get("url")) != host or ROBOT_SITE_MARK in reason:  # a job this rule skipped was never opened
+            continue
+        when = e.get("date_applied") or e.get("date_attempted") or e.get("date_recommended") or ""
+        rows.append((str(when)[:10], e.get("status") != "applied" and bool(ROBOT_CHECK.search(reason)),
+                     pipeline.company_key(e.get("company"))))
+    rows.sort(key=lambda r: r[0])  # stable: same-day jobs stay in the order they were logged
+    run = rows[-ROBOT_RUN:]
+    if len(run) < ROBOT_RUN or not all(r[1] for r in run) or len({r[2] for r in run}) < ROBOT_RUN_FIRMS:
+        return ""
+    try:
+        age = ((today or date.today()) - date.fromisoformat(run[-1][0])).days
+    except ValueError:
+        return ""
+    return host if age < ROBOT_RUN_DAYS else ""
+
+
+def apply_medium():
+    """Which Medium jobs the agent tries: "entry" (the default), "all" or "none". APPLY_MEDIUM in .env."""
+    value = str(setting("APPLY_MEDIUM", "entry")).strip().lower()
+    return value if value in ("entry", "all", "none") else "entry"
+
+
+def auto_apply_ok(job, fits=("high", "medium"), medium=None):
+    """True when the agent should try this job by itself.
+
+    High always. Medium only when the title or the posting says entry level (2026-11-30): of 29 graded Medium
+    applications old enough to count none got a positive reply, Medium jobs were 421 of 528 failed attempts, and
+    six of the seven applications that reached an interview were entry-level, graduate or program seats. A Medium
+    job that is not tried stays on the daily list with no mark.
+    """
+    fit = (job.get("fit") or "low").lower()
+    if fit not in fits:
+        return False
+    if fit != "medium":
+        return True
+    medium = medium or apply_medium()
+    if medium != "entry":
+        return medium == "all"
+    import scoring
+    return bool(job.get("entry_evidence")) or bool(scoring.ENTRY_TITLE_RE.search(job.get("title") or ""))
+
+
 def password_meets_rules(pw):
     """Lower, upper, digit, a special character and 8+ long: the rule Workday and most account pages share."""
     return (len(pw or "") >= 8 and bool(re.search(r"[a-z]", pw)) and bool(re.search(r"[A-Z]", pw))
@@ -297,7 +362,7 @@ def how_submitted(job):
     return "AI, sent automatically"
 
 
-def log_result(job, status, reason=None, cover_letter=None, note=None, resume=None):
+def log_result(job, status, reason=None, cover_letter=None, note=None, resume=None, confirmed_by=None):
     """Write the outcome to the applied log (daily/applied_for.*) through its own CLI. Returns True when it worked."""
     import applied_log
     argv = ["add", "--url", job["url"], "--status", status]
@@ -316,6 +381,8 @@ def log_result(job, status, reason=None, cover_letter=None, note=None, resume=No
             argv += ["--resume", resume]
         if cover_letter:
             argv += ["--cover-letter", cover_letter]
+        if confirmed_by:
+            argv += ["--confirmed-by", confirmed_by]
     elif status == "unsent":
         argv += ["--reason", reason or "No Submit tap"]
     else:
@@ -447,6 +514,7 @@ class Agent:
         decides (a form it can fill, a login wall, a robot check), and a job it could not finish is logged as attempted.
         """
         import applied_log
+        medium = apply_medium()
         entries = self.log_entries()
         applied = {daily_digest._key(e.get("url")) for e in entries.values() if not unfilled_reason(e.get("reason"))}
         handled, uncertain_roles, applied_roles = set(), set(), set()
@@ -464,7 +532,7 @@ class Agent:
         added = []
         for j in candidates:
             url = daily_digest.apply_link(j)
-            if (j.get("fit") or "low") not in fits or not url:
+            if not url or not auto_apply_ok(j, fits, medium):
                 continue
             jid = job_id(url)
             identity = daily_digest.pipeline_dedupe_key(j)
@@ -657,7 +725,7 @@ class Agent:
         if self.stop_if_applied(job):
             return
         self.set_status(job, "submitting")
-        profile = dict(self.profile or apply_answers.load_profile())
+        profile = self.profile_for(job, choose=True)
         if not Path(profile["resume_pdf"]).exists():
             return self.handoff(job, f"The resume PDF is missing: {profile['resume_pdf']}")
         bank = apply_answers.load_bank(self.bank_path)
@@ -739,14 +807,35 @@ class Agent:
         try:
             form = self.forms.discover(page, job["url"])
         except self.forms.FormError as e:
+            if self.is_workday(job) and self._start_workday_manually(page):
+                e = self.forms.FormError("account required: Workday asked how to start, then wants a sign-in")
             form = self._account_then_reread(page, job, profile, e)
             if form is None:
                 return None
         return self._pass_account_wall(page, job, profile, form)
 
+    @staticmethod
+    def _start_workday_manually(page):
+        """Some Workday sites open "Start Your Application" (Autofill with Resume / Apply Manually / Use My Last Application)
+        before the sign-in. Choose Apply Manually; the wizard's own steps take the resume. True if that page was there."""
+        button = page.locator("[data-automation-id=applyManually]")
+        try:
+            if not button.count():
+                return False
+            button.first.click(timeout=5000)
+            try:  # the sign-in / sign-up form is drawn a few seconds after the click
+                page.locator("[data-automation-id=createAccountLink], [data-automation-id=signInSubmitButton], "
+                             "[data-automation-id=createAccountSubmitButton], [data-automation-id=email]").first.wait_for(timeout=20000)
+            except Exception:  # noqa: BLE001
+                pass
+            page.wait_for_timeout(1000)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def _answer_new_fields(self, job, form):
         """Fill required questions that appeared after the form was first read. Returns the ones still blank."""
-        profile = dict(self.profile or apply_answers.load_profile())
+        profile = self.profile_for(job)
         if any(getattr(f, "kind", "") == "password" for f in form.fields):
             profile["account_password"] = self.site_password(form.url or job.get("url") or "")
         bank = apply_answers.load_bank(self.bank_path)
@@ -772,8 +861,12 @@ class Agent:
     def prepare(self, job):
         if self.stop_if_applied(job):
             return
+        walled = robot_walled(job.get("url"), self.log_entries().values())
+        if walled:
+            return self.handoff(job, f"Robot check {ROBOT_RUN} times {ROBOT_SITE_MARK} ({walled}), so this page was not opened. "
+                                     f"One job there is tried again after {ROBOT_RUN_DAYS} days.")
         self.set_status(job, "preparing")
-        profile = dict(self.profile or apply_answers.load_profile())
+        profile = self.profile_for(job, choose=True)
         bank = apply_answers.load_bank(self.bank_path)
         if not Path(profile["resume_pdf"]).exists():
             return self.handoff(job, f"The resume PDF is missing: {profile['resume_pdf']}")
@@ -852,7 +945,7 @@ class Agent:
                     if fallback:
                         text, provider = fallback, "base cover letter"
                 if text is None:
-                    if provider.startswith(("no AI provider", "draft made claims")):
+                    if provider.startswith(("no AI provider", "draft made claims", "draft was not an answer")):
                         self.note_error("ai_draft", provider, job)
                     text = "I can talk through this in an interview."
                     meta["outcome"] = "fill"
@@ -890,7 +983,7 @@ class Agent:
 
     def _answer_pending(self, job):
         """Write an answer for a question left over from an older run, then clear it."""
-        profile = dict(self.profile or apply_answers.load_profile())
+        profile = self.profile_for(job)
         for key in list(job.get("pending") or []):
             meta = job.get("fields", {}).get(key) or {}
             field = apply_forms.Field(kind=meta.get("kind") or "text", label=meta.get("label") or key, key=key,
@@ -984,7 +1077,7 @@ class Agent:
                 if form.blocker and ROBOT_CHECK.search(form.blocker):
                     return self.handoff(job, ROBOT_STOP)
                 elif form.blocker and re.search(r"account|login|sign in", form.blocker, re.I):
-                    form = self._pass_account_wall(page, job, dict(self.profile or apply_answers.load_profile()), form)
+                    form = self._pass_account_wall(page, job, self.profile_for(job), form)
                     if form is None:
                         return None
                 elif form.blocker:
@@ -1039,11 +1132,12 @@ class Agent:
             rows.append(f"<i>{esc(clip(d['label'], 50))}</i>: {esc(clip(d['text'], 300))}")
         return "\n" + "\n".join(rows) if rows else ""
 
-    def finish_submit(self, job, status, detail):
-        profile = self.profile or apply_answers.load_profile()
+    def finish_submit(self, job, status, detail, confirmed_by="page"):
+        """`confirmed_by` is what proved it: the site's confirmation page (the default) or a confirmation email."""
+        profile = self.profile_for(job)
         if status == "blocked" and "email verification code" in (detail or "").lower():
             if mail_codes.find_confirmation(time.time() - 300, job.get("company") or "", role=job.get("title") or ""):
-                return self.finish_submit(job, "submitted", "Confirmation email proves receipt despite verification UI")
+                return self.finish_submit(job, "submitted", "Confirmation email proves receipt despite verification UI", "email")
         if status == "submitted":
             job.pop("submission_unconfirmed", None)
             self.set_status(job, "applied")
@@ -1052,6 +1146,7 @@ class Agent:
                                          job, path=self.answer_log_path)
             how = "Sent automatically"
             logged = self.log(job, "applied", cover_letter=job.get("cover_letter"), resume=profile["resume_pdf"],
+                              confirmed_by=confirmed_by,
                               note=f"{how}; {len(job['drafts'])} draft(s)" if job["drafts"] else how)
             self.say(f"🎉 <b>Applied:</b> {self.title_of(job)}\nSaved in your log.{self.sent_lines(job)}" if logged
                      else f"🎉 <b>Applied:</b> {self.title_of(job)}\n⚠ The applied log write failed. Add it by hand.")
@@ -1060,7 +1155,7 @@ class Agent:
         elif status == "unknown":
             found = mail_codes.find_confirmation(time.time() - 300, job.get("company") or "", role=job.get("title") or "")
             if found:
-                return self.finish_submit(job, "submitted", "")
+                return self.finish_submit(job, "submitted", "", "email")
             note = "email could not be checked" if found is None else "no confirmation email"
             job["submission_unconfirmed"] = True
             if not job.get("confirm_again"):
@@ -1128,6 +1223,18 @@ class Agent:
         for e in reversed(entries):
             rows.append(f"\n<b>{esc(clip(e['question'], 90))}</b> ({esc(e['source'])}, {e['date']})\n{esc(clip(e['answer'], 220))}")
         return "\n".join(rows)
+
+    def profile_for(self, job, choose=False):
+        """Adam's profile with the resume that fits this job (`apply_answers.resume_for`).
+
+        The choice is made when the form is opened and kept on the job, so every later step and the applied log
+        name the file that was uploaded, even if the other resume appears on disk in between.
+        """
+        profile = dict(self.profile or apply_answers.load_profile())
+        if choose or not job.get("resume_pdf"):
+            job["resume_pdf"] = apply_answers.resume_for(job, profile)
+        profile["resume_pdf"] = job["resume_pdf"]
+        return profile
 
     def stop_if_applied(self, job, entries=None):
         """Refresh receipts even for jobs queued before an external application."""
