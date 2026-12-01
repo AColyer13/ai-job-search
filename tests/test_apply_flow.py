@@ -64,7 +64,7 @@ def env(tmp_path, chromium):
     tg = FakeTelegram()
     agent = apply_agent.Agent(tg, state_path=tmp_path / "s.json", runner=Runner("Tailored answer."),
                               log=lambda job, status, **kw: logged.append((status, kw)) or True, browser=browser,
-                              profile={**apply_answers.DEFAULT_PROFILE, "resume_pdf": str(resume)},
+                              profile={**apply_answers.DEFAULT_PROFILE, "resume_pdf": str(resume), "resume_pdf_sales": ""},
                               bank_path=tmp_path / "bank.json", letter_dir=tmp_path / "letters",
                               shot_dir=tmp_path / "shots")
     agent.launched = []  # a robot check must not open Chrome

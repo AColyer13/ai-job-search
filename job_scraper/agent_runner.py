@@ -20,6 +20,7 @@ A provider counts as failed on a non-zero exit, an error reply, empty text, or a
 one runs. If all fail, the result says so and the caller leaves the job for Adam to do by hand.
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -117,6 +118,12 @@ def run_grok(prompt, cwd, timeout, max_turns, model=None, **_):
     return str(data.get("text") or "")
 
 
+# Plan mode sometimes answers with a pointer to a plan file it wrote ("I've drafted an implementation plan ...
+# [x_plan.md](file:///...)") instead of the text asked for. Four of those were saved as application answers in
+# November 2026. That reply is a failure, so the next provider is tried.
+PLAN_REPLY = re.compile(r"file:///\S*\.md|\b(?:implementation plan|plan(?:ning)? artifact)\b", re.I)
+
+
 def run_antigravity(prompt, cwd, timeout, max_turns, model=None, mode="plan", **_):
     """Google's Antigravity CLI (`agy`, which replaced the Gemini CLI), headless.
 
@@ -140,6 +147,8 @@ def run_antigravity(prompt, cwd, timeout, max_turns, model=None, mode="plan", **
     text = str(data.get("response") or "")
     if not text.strip() and data.get("denied_actions"):
         raise ProviderFailed("it needed a tool that headless mode cannot approve")
+    if PLAN_REPLY.search(text):
+        raise ProviderFailed("it returned a plan, not the answer")
     return text
 
 
