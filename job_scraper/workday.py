@@ -372,6 +372,10 @@ def workday_fix(f, profile):
             return "fill", degree  # his degree is a B.A. (Marketing); the list may spell it "Bachelor of Arts (BA)"
     if f.kind in ("select", "radio") and set(x.lower() for x in f.options if x.lower() != "select one") == {"yes", "no"}             and re.search(r"outside (employment|business|work|activit)|side business|conflict of interest|secondary (job|employment)", label):
         return "fill", "Yes"  # the Mercor contract is current work he would keep: the honest answer; a drafted detail follows from the resume
+    if f.kind == "text" and plain == "name" and profile.get("first_name") and profile.get("last_name"):
+        return "fill", f"{profile['first_name']} {profile['last_name']}"  # the disability form's signature line
+    if f.kind == "date" and plain == "date":
+        return "fill", datetime.date.today().strftime("%m/%d/%Y")  # the same form's date line
     if f.kind == "date" and re.search(r"available|availability|start date|earliest|begin", label):
         return "fill", datetime.date.today().strftime("%m/%d/%Y")  # the standing answer is "immediately": today
     return None
@@ -464,19 +468,34 @@ def upload_resume(page, path):
 
 
 def upload_missing(page, path):
-    """A step with its own resume box (My Experience when the first page had no Autofill) gets the resume; a cover letter box is left alone."""
+    """The resume box of a My Experience step. Some tenants draw only a "Select files" button (no file input until it is
+    clicked), so the file chooser it opens is answered. Only called on an experience/resume step: the Application
+    Questions step has a box for cover letters and other extras that must stay empty."""
     done = 0
     try:
+        for _ in range(20):  # the Resume/CV section is drawn a few seconds after the rest of the step
+            if page.locator("input[type=file], [data-automation-id=select-files]").count():
+                break
+            page.wait_for_timeout(500)
+        current = active_step(page)
+        if not current or not re.search(r"experience|resume", current[2], re.I):
+            return 0  # the page moved on while waiting: its file box is for other documents
         boxes = page.locator("input[type=file]")
         for i in range(boxes.count()):
             box = boxes.nth(i)
-            held = box.evaluate(
-                "e => { const c = e.closest('[data-automation-id^=\"formField-\"], [data-automation-id=\"resumeSection\"], section, div'); "
-                "return c ? (c.innerText || '') + '|' + (c.querySelector('[data-automation-id=\"file-upload-successful\"]') ? 'HAS' : '') : ''; }")
-            if "HAS" in held or re.search("cover letter", held, re.I):
+            near = box.evaluate("e => { const c = e.closest('[data-automation-id^=\"formField-\"]'); return c ? c.innerText : ''; }")
+            if re.search("cover letter", near or "", re.I):
                 continue
             box.set_input_files(str(path))
             done += 1
+        if not done:
+            buttons = page.locator("[data-automation-id=select-files]")
+            if buttons.count() and not page.locator("[data-automation-id=file-upload-successful]").count():
+                with page.expect_file_chooser(timeout=8000) as chooser:
+                    buttons.first.click(timeout=4000)
+                chooser.value.set_files(str(path))
+                done += 1
+        if done:
             for _ in range(30):
                 if page.locator("[data-automation-id=file-upload-successful]").count():
                     break
@@ -568,6 +587,13 @@ def run(page, resolver, resume_pdf, submit=True, on_step=None, deadline=None):
         press_next(page)
         _settle_step(page, step)
         if active_step(page) == step:  # did not advance: one more pass fills what the first pass missed, then it gives up
+            if resume_pdf and re.search(r"experience|resume", name, re.I):
+                try:
+                    shown = page.evaluate(ERRORS_JS)
+                except Exception:  # noqa: BLE001
+                    shown = []
+                if re.search(r"upload|resume|file", " ".join(shown), re.I):
+                    upload_missing(page, resume_pdf)  # the file box may only be drawn once the step has been refused
             errors = fill_step(page, resolver, overwrite=False, deadline=deadline)
             press_next(page)
             _settle_step(page, step)

@@ -288,8 +288,18 @@ def test_a_resume_box_on_the_experience_step_gets_the_resume_but_a_cover_letter_
     pdf = tmp_path / "resume.pdf"
     pdf.write_bytes(b"%PDF-1.4 test")
     page.set_content(
+        '<ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">current step 2 of 6\nMy Experience</li></ol>'
         '<div data-automation-id="formField-resume"><label>Resume</label><input type="file" id="r"></div>'
         '<div data-automation-id="formField-cover"><label>Cover Letter</label><input type="file" id="c"></div>')
     assert workday.upload_missing(page, pdf) == 1
     assert page.evaluate("document.querySelector('#r').files.length") == 1
     assert page.evaluate("document.querySelector('#c').files.length") == 0
+
+
+def test_the_self_identify_signature_lines_are_filled_with_his_name_and_todays_date():
+    import datetime
+    profile = {"first_name": "Adam", "last_name": "Colyer"}
+    name = workday.WField(kind="text", label="Name", key="name")
+    when = workday.WField(kind="date", label="Date", key="date")
+    assert workday.workday_fix(name, profile) == ("fill", "Adam Colyer")
+    assert workday.workday_fix(when, profile) == ("fill", datetime.date.today().strftime("%m/%d/%Y"))
