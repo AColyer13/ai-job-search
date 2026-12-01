@@ -339,12 +339,23 @@ def _agree_to_terms(page):
             if box.is_checked():
                 continue
             label = box.get_attribute("aria-label") or ""
+            if box.get_attribute("data-automation-id") == "createAccountCheckbox":
+                label += " agree"  # Workday's own sign-up box: its wording sits in a sibling the label lookup does not reach
             try:
-                label += " " + (box.evaluate("el => ((el.closest('label') || el.parentElement).innerText || '')") or "")
+                label += " " + (box.evaluate(
+                    "el => ((el.closest('label') || (el.id && document.querySelector('label[for=\"' + el.id + '\"]')) || el.parentElement.parentElement || el.parentElement).innerText || '')") or "")
             except Exception:  # noqa: BLE001
                 pass
             if re.search(r"agree|terms|privacy|consent", label, re.I):
-                box.check(timeout=2000)
+                try:
+                    box.check(timeout=2000, force=True)  # Workday draws its own box over the input, so a plain check is blocked
+                except Exception:  # noqa: BLE001
+                    try:
+                        ticked = box.is_checked()  # the first click may have worked and only the check of it failed: never click it off again
+                    except Exception:  # noqa: BLE001
+                        ticked = False
+                    if not ticked:
+                        box.evaluate("el => el.click()")
     except Exception:  # noqa: BLE001
         return
 
@@ -434,9 +445,23 @@ def _open_email_link(page, profile, link_getter):
     return _sign_in(page, profile)
 
 
+def _reveal_email_login(page):
+    """Newer Workday sign-in pages offer Apple, Google and a "Sign in with email" button; the email and password boxes come after it."""
+    try:
+        button = page.locator("[data-automation-id=SignInWithEmailButton]:visible")
+        if button.count():
+            button.first.click(timeout=4000, force=True)
+            page.wait_for_timeout(2000)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def _sign_in_to_existing(page, profile):
     """An account was made on an earlier try: open the Sign In view and sign in. True when the password box went away."""
     try:
+        _reveal_email_login(page)
         link = page.locator("[data-automation-id=signInLink]")
         if link.count():
             link.first.click(timeout=4000, force=True)
@@ -444,9 +469,22 @@ def _sign_in_to_existing(page, profile):
         if page.locator("input[type=password]:visible").count() != 1 or page.locator("[data-automation-id=createAccountSubmitButton]:visible").count():
             return False
         _sign_in(page, profile)
-        return not page.locator("input[type=password]:visible").count()
+        page.wait_for_timeout(1500)
+        # the page falling back to its "Sign in with email" choices is a refused sign-in, not a signed-in page
+        return not page.locator("input[type=password]:visible, [data-automation-id=SignInWithEmailButton]:visible, [data-automation-id=signInSubmitButton]:visible").count()
     except Exception:  # noqa: BLE001 - fall back to making the account
         return False
+
+
+def _show_create_account(page):
+    """Workday's Sign In view has a Create Account link; click it so the sign-up form is the one filled."""
+    try:
+        link = page.locator("[data-automation-id=createAccountLink]")
+        if link.count():
+            link.first.click(timeout=4000, force=True)
+            page.wait_for_timeout(1500)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def create_account(page, profile, code_getter=None, link_getter=None, existing=False):
@@ -459,8 +497,12 @@ def create_account(page, profile, code_getter=None, link_getter=None, existing=F
     """
     if _robotish(page):
         return "captcha"
-    if existing and _sign_in_to_existing(page, profile):
-        return "captcha" if _robotish(page) else "opened"
+    _reveal_email_login(page)
+    if existing:
+        if _sign_in_to_existing(page, profile):
+            return "captcha" if _robotish(page) else "opened"
+        _reveal_email_login(page)
+        _show_create_account(page)  # the kept password was never an account here (an earlier try stopped at the wall): make it now
     if _click_named(page, re.compile(r"apply without|continue as guest|without an account|apply as guest", re.I), ("link", "button")):
         return "captcha" if _robotish(page) else "opened"
     # A link only. The submit button is clicked after the fields are filled.
@@ -504,8 +546,23 @@ def create_account(page, profile, code_getter=None, link_getter=None, existing=F
         if code and enter_code(page, code):
             _click_named(page, re.compile(r"submit|continue|verify", re.I))
         return "opened"
+    try:  # some Workday tenants (Palo Alto) send no mail: signup lands back on the sign-in choices, so sign in with what was just made
+        if page.locator("[data-automation-id=SignInWithEmailButton]:visible").count() and _sign_in_to_existing(page, profile):
+            return "captcha" if _robotish(page) else "opened"
+    except Exception:  # noqa: BLE001
+        pass
     if link_getter and (EMAIL_LINK_PAGE.search(_body_text(page) or "") or _is_sign_in_page(page)):
         return _open_email_link(page, profile, link_getter)
+    try:  # the sign-up form still on screen after 10 s: nothing was created, so the next page was never reached
+        for _ in range(20 if existing else 0):
+            if not page.locator("[data-automation-id=createAccountSubmitButton]:visible").count():
+                break
+            page.wait_for_timeout(500)
+        else:
+            if existing:
+                return "stuck"
+    except Exception:  # noqa: BLE001
+        pass
     return "opened"
 
 

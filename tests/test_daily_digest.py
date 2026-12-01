@@ -440,6 +440,8 @@ def test_the_daily_list_shows_a_green_check_or_a_red_x_from_the_applied_log():
     ("No confirmation page, and no confirmation email, after a second attempt.", "other"),
     ("This posting is closed or gone", "closed"),
     ("Adam: a required GPA means move on from the job", "closed"),
+    ("The role requires living in that area, and Adam does not live there.", "closed"),
+    ("Workday did not accept it: step 2 (My Information) would not continue", "gap"),
     ("Something broke before the result was known (RuntimeError).", "gap"),
     ("No confirmation within 20 minutes, so I stopped waiting.", "gap"),
     ("Only via Handshake with school alumni access", "other"),

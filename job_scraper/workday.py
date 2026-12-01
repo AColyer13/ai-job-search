@@ -10,13 +10,17 @@ Review step, where it presses Submit. It never solves a CAPTCHA and never invent
 A resume upload parses the resume into the pages, so values already there are kept, except on the My Information step,
 where a parsed name ("ADAM") or city is overwritten with the profile's own.
 """
+import datetime
 import re
+import time
 from dataclasses import dataclass
 
 import apply_forms as af
 
 NEXT = "[data-automation-id=pageFooterNextButton]"
 MAX_STEPS = 14
+JOB_SECONDS = 420  # one job's whole wizard: a site that stalls must not hold the queue
+SELECT_ALIASES = {"personal cell": ["mobile", "cell", "cellular"], "personal mobile": ["mobile", "cell"]}
 debug = None  # a print-like callable while exploring a live site
 
 READ_JS = r"""
@@ -183,22 +187,23 @@ def fill_field(page, f, value):
         loc, texts = _popup_options(page)
         shown = [t for t in texts if not re.match(r"^select one$", t, re.I)]
         pick = next((t for t in shown if _same(t, str(value))), None) or af.best_option(shown, value)
+        for alias in SELECT_ALIASES.get(str(value).strip().lower(), []) if pick is None else []:
+            pick = next((t for t in shown if alias in t.lower()), None)
+            if pick:
+                break
         if pick is None:
             page.keyboard.press("Escape")
             raise af.FormError(f"no option matches {value!r} (choices: {texts[:6]})")
         loc.nth(texts.index(pick)).click(timeout=4000)
         page.wait_for_timeout(300)
     elif f.kind == "combobox":
-        box = page.locator(sel).first
-        box.click(timeout=4000)
-        page.keyboard.type(str(value)[:40], delay=30)
-        page.wait_for_timeout(700)
-        page.keyboard.press("Enter")
-        page.wait_for_timeout(1200)
-        picked = page.evaluate("(a) => { const c = document.querySelector(a); const m = c && c.closest('[data-automation-id^=\"formField-\"]'); "
-                               "return m ? [...m.querySelectorAll('[data-automation-id=selectedItem]')].map(e => e.innerText.trim()).join('; ') : ''; }", sel)
-        if not picked:
-            page.keyboard.press("Escape")
+        tries = [str(value)]
+        if re.search(r"hear about|source", f.label or "", re.I):
+            tries += ["LinkedIn", "Job Board", "Corporate Career Site", "Career Site", "Website", "Internet", "Social Media", "Other"]
+        for term in dict.fromkeys(tries):  # the site may not list LinkedIn: fall back to the nearest general source
+            if _pick_combobox(page, sel, term):
+                break
+        else:
             raise af.FormError(f"no option matches {value!r}")
     elif f.kind == "radio":
         pick = af.best_option(f.options, value)
@@ -215,11 +220,68 @@ def fill_field(page, f, value):
             pick = af.best_option(f.options, w)
             if pick is None:
                 raise af.FormError(f"no option matches {w!r}")
-            page.locator(f.selectors[f.options.index(pick)]).first.check(force=True, timeout=5000)
+            _tick(page, f.selectors[f.options.index(pick)])
     elif f.kind == "date":
         _fill_date(page, f, value)
     else:
         raise af.FormError(f"cannot fill a {f.kind} field")
+
+
+def _picked_items(page, sel):
+    return page.evaluate("(a) => { const c = document.querySelector(a); const m = c && c.closest('[data-automation-id^=\"formField-\"]'); "
+                         "return m ? [...m.querySelectorAll('[data-automation-id=selectedItem]')].map(e => e.innerText.trim()).join('; ') : ''; }", sel)
+
+
+def _pick_combobox(page, sel, term):
+    """Type into a Workday search box, press Enter (that runs the search; a single hit is often taken at once), then click the
+    result that matches if none was taken. True once a choice shows."""
+    box = page.locator(sel).first
+    box.click(timeout=4000, force=True)
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+    page.keyboard.type(term[:40], delay=30)
+    page.wait_for_timeout(700)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1500)
+    if not _picked_items(page, sel):
+        options = page.locator("[data-automation-id=promptOption]:visible")
+        texts = [options.nth(i).inner_text().strip() for i in range(options.count())]
+        want = term.lower()
+        # the page can hold another open list (the phone code): only choices that name the term count
+        candidates = [i for i, x in enumerate(texts) if not re.search(r"\(\+\d+\)", x)]
+        pick = next((i for i in candidates if texts[i].lower() == want), None)
+        if pick is None:
+            pick = next((i for i in candidates if want in texts[i].lower()), None)
+        if pick is not None:
+            options.nth(pick).click(timeout=3000)
+            page.wait_for_timeout(1200)
+    picked = _picked_items(page, sel)
+    if not picked:
+        page.keyboard.press("Escape")
+        page.keyboard.press("Control+a")
+        page.keyboard.press("Backspace")
+    return bool(picked)
+
+
+def _tick(page, selector):
+    """Tick a checkbox. Some Workday boxes are drawn over by a styled label, so Playwright's own click is not seen as a change:
+    fall back to the page's own click and then to the label."""
+    box = page.locator(selector).first
+    try:
+        box.check(force=True, timeout=3000)
+        return
+    except Exception:  # noqa: BLE001 - try the other ways below
+        pass
+    for attempt in range(2):
+        if box.is_checked():
+            return
+        if attempt == 0:
+            box.evaluate("el => el.click()")
+        else:
+            box.evaluate("el => { const l = el.id && document.querySelector(`label[for=\"${el.id}\"]`); (l || el.parentElement).click(); }")
+        page.wait_for_timeout(300)
+    if not box.is_checked():
+        raise af.FormError("the checkbox would not tick")
 
 
 def _fill_date(page, f, value):
@@ -242,6 +304,15 @@ def _fill_date(page, f, value):
     page.wait_for_timeout(300)
 
 
+STRUCTURED = re.compile(r"^(company|employer|job title|title|school|university|institution|field of study|location|city)(?![a-z])", re.I)
+ILLEGAL = re.compile(r'[<>\[\]"{}\\]')
+
+
+def clean_illegal(text):
+    """Workday refuses < > [ ] " { } and a backslash in a text box (a resume parse can leave one in a company name)."""
+    return re.sub(r"\s{2,}", " ", ILLEGAL.sub(" ", text or "")).strip()
+
+
 def _wanted_differs(f, value):
     if f.kind in ("text", "textarea"):
         return f.value.strip() != str(value).strip()  # "ADAM" from the resume parse is replaced by "Adam"
@@ -256,8 +327,8 @@ def _wanted_differs(f, value):
 def workday_fix(f, profile):
     """Answers that are the same on every Workday site but that the generic rules read wrongly: ("fill", v) / ("skip", None) / None."""
     label = (f.label or "").lower()
-    if label.strip() == "country":
-        return "fill", "United States of America"
+    if re.fullmatch(r"country( ?/ ?territory)?\*?", label.strip()):
+        return "fill", "United States of America"  # not "United States", which also matches "United States Minor Outlying Islands"
     if re.search(r"phone (device )?type", label):
         return "fill", "Personal Cell"
     if re.search(r"phone extension|^extension", label):
@@ -269,8 +340,40 @@ def workday_fix(f, profile):
         return ("fill", city) if city else None
     if re.search(r"how did you hear", label) and f.kind == "combobox":
         return "fill", "LinkedIn"
-    if re.search(r"^(county|region)$", label):
+    if re.search(r"^(region|state|state/province|state / province)\*?$", label.strip()):
+        state = (profile.get("state") or "").strip()
+        return ("fill", state) if state else None
+    if re.search(r"^county$", label.strip()):
         return "skip", None
+    if f.kind in ("select", "radio", "combobox") and re.match(r"\s*do you (agree|consent|acknowledge)", label):
+        agree = next((o for o in f.options if re.match(r"\s*(yes|i agree|agree)", o, re.I) and not re.search(r"\bnot\b|\bdo no|\bdon", o, re.I)), None)
+        if agree:
+            return "fill", agree  # "Yes, I agree" - a consent question must not fall to the location rule ("New York City residents")
+    first = not re.search(r"\s\d+$", f.key or "")  # the first entry of a repeating section: "company", not "company 2"
+    plain = label.strip().rstrip("*: ")
+    if first and f.kind == "text" and plain in ("job title", "title"):
+        return "fill", "AI Generalist Expert"  # his current role (Mercor, since Aug 2026)
+    if first and f.kind == "date" and plain == "from":
+        return "fill", "08/2026"
+    if f.kind == "date" and plain == "to":
+        return "skip", None  # a current role has no end date
+    if first and f.kind == "checkbox" and re.search(r"currently work", label):
+        return "fill", True
+    if first and f.kind == "textarea" and plain in ("role description", "description", "responsibilities"):
+        return "fill", "Providing expertise in AI to improve models for a top AI lab."
+    if first and f.kind == "text" and re.fullmatch(r"(school|university|school or university|institution)", plain):
+        return "fill", "University of St. Thomas"
+    if first and f.kind in ("text", "combobox") and plain == "field of study":
+        return "fill", "Marketing"
+    if f.kind in ("select", "radio", "combobox") and f.options and re.search(r"degree", label) and len(label) < 40:
+        degree = (next((o for o in f.options if re.search(r"bachelor of arts|\bb\.?a\.?\b", o, re.I)), None)
+                  or next((o for o in f.options if re.search(r"bachelor", o, re.I)), None))
+        if degree:
+            return "fill", degree  # his degree is a B.A. (Marketing); the list may spell it "Bachelor of Arts (BA)"
+    if f.kind in ("select", "radio") and set(x.lower() for x in f.options if x.lower() != "select one") == {"yes", "no"}             and re.search(r"outside (employment|business|work|activit)|side business|conflict of interest|secondary (job|employment)", label):
+        return "fill", "Yes"  # the Mercor contract is current work he would keep: the honest answer; a drafted detail follows from the resume
+    if f.kind == "date" and re.search(r"available|availability|start date|earliest|begin", label):
+        return "fill", datetime.date.today().strftime("%m/%d/%Y")  # the standing answer is "immediately": today
     return None
 
 
@@ -287,6 +390,8 @@ def make_resolver(profile, bank, standard, job, runner=None, record=None):
             return "giveup", source
         if outcome == "consent":
             return "fill", True
+        if outcome in ("ask", "draft") and f.kind == "text" and STRUCTURED.search(f.label or ""):
+            return "skip", None  # a blank company / title / school box is a spare entry: never a written answer
         if outcome in ("ask", "draft") and f.required and not current:
             written, why = aa.generate_answer(f, profile, job, runner)
             if written:
@@ -300,12 +405,18 @@ def make_resolver(profile, bank, standard, job, runner=None, record=None):
     return resolver
 
 
-def fill_step(page, resolver, overwrite=False):
+def _check_time(deadline):
+    if deadline and time.monotonic() > deadline:
+        raise af.FormError(f"the Workday steps took longer than {JOB_SECONDS // 60} minutes, so this one was stopped")
+
+
+def fill_step(page, resolver, overwrite=False, deadline=None):
     """Fill what this step asks. Returns {label: error} for fields that failed. A WizardGiveUp ends the job."""
     errors, answered, options = {}, {}, {}
     for _ in range(4):  # a choice (the country) can draw new questions, so read again until nothing is left to do
         did = False
         for f in read_fields(page):
+            _check_time(deadline)
             if f.kind == "file":
                 continue
             if f.kind == "select" and not f.options:
@@ -317,9 +428,11 @@ def fill_step(page, resolver, overwrite=False):
             outcome, value = answered[f.key]
             if outcome == "giveup":
                 raise WizardGiveUp(value)
-            if outcome != "fill" or value in (None, ""):
+            if f.kind in ("text", "textarea") and f.value and ILLEGAL.search(f.value):
+                outcome, value = "fill", clean_illegal(f.value)  # the resume parse left a character Workday will not take: keep the text, drop the character
+            elif outcome != "fill" or value in (None, ""):
                 continue
-            if f.value and not overwrite:
+            elif f.value and not overwrite:
                 continue  # parsed from the resume on an experience step: keep it
             if not _wanted_differs(f, value):
                 continue
@@ -348,6 +461,29 @@ def upload_resume(page, path):
             return True
         page.wait_for_timeout(500)
     return False
+
+
+def upload_missing(page, path):
+    """A step with its own resume box (My Experience when the first page had no Autofill) gets the resume; a cover letter box is left alone."""
+    done = 0
+    try:
+        boxes = page.locator("input[type=file]")
+        for i in range(boxes.count()):
+            box = boxes.nth(i)
+            held = box.evaluate(
+                "e => { const c = e.closest('[data-automation-id^=\"formField-\"], [data-automation-id=\"resumeSection\"], section, div'); "
+                "return c ? (c.innerText || '') + '|' + (c.querySelector('[data-automation-id=\"file-upload-successful\"]') ? 'HAS' : '') : ''; }")
+            if "HAS" in held or re.search("cover letter", held, re.I):
+                continue
+            box.set_input_files(str(path))
+            done += 1
+            for _ in range(30):
+                if page.locator("[data-automation-id=file-upload-successful]").count():
+                    break
+                page.wait_for_timeout(500)
+    except Exception:  # noqa: BLE001 - a missing upload shows up as the step's own required-field error
+        pass
+    return done
 
 
 def wait_ready(page, seconds=25):
@@ -388,13 +524,15 @@ def _settle_step(page, before):
             pass
 
 
-def run(page, resolver, resume_pdf, submit=True, on_step=None):
+def run(page, resolver, resume_pdf, submit=True, on_step=None, deadline=None):
     """Drive the wizard from the first step it shows. Returns (status, detail).
 
     status 'submitted' (confirmation shown), 'unknown' (Submit pressed, no confirmation seen), 'invalid' (a step would not
     advance; detail says why), 'dry' (stopped at Review because submit=False). Raises WizardGiveUp or af.FormError.
     """
+    deadline = deadline or time.monotonic() + JOB_SECONDS
     for _ in range(MAX_STEPS):
+        _check_time(deadline)
         step = active_step(page)
         if step is None:
             if af.SUCCESS_TEXT.search(af._body_text(page)) or "Application Submitted" in af._body_text(page):
@@ -424,11 +562,13 @@ def run(page, resolver, resume_pdf, submit=True, on_step=None):
                 if now != step:
                     return "unknown", ""
             return "invalid", "; ".join(page.evaluate(ERRORS_JS))[:300] or "Submit did not go through"
-        errors = fill_step(page, resolver, overwrite=bool(re.search(r"information", name, re.I)))
+        if resume_pdf and re.search(r"experience|resume", name, re.I):
+            upload_missing(page, resume_pdf)
+        errors = fill_step(page, resolver, overwrite=bool(re.search(r"information", name, re.I)), deadline=deadline)
         press_next(page)
         _settle_step(page, step)
         if active_step(page) == step:  # did not advance: one more pass fills what the first pass missed, then it gives up
-            errors = fill_step(page, resolver, overwrite=False)
+            errors = fill_step(page, resolver, overwrite=False, deadline=deadline)
             press_next(page)
             _settle_step(page, step)
             if active_step(page) == step:

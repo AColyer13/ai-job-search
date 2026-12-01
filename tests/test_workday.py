@@ -196,3 +196,100 @@ def test_workday_fixes_cover_phone_city_and_how_you_heard():
     assert workday.workday_fix(f("How Did You Hear About Us?", "combobox"), profile) == ("fill", "LinkedIn")
     assert workday.workday_fix(f("Country", "select"), profile) == ("fill", "United States of America")
     assert workday.workday_fix(f("Favourite colour"), profile) is None
+
+
+def test_a_job_that_runs_past_its_time_limit_is_stopped(page, monkeypatch):
+    open_wizard(page)
+    monkeypatch.setattr(workday, "JOB_SECONDS", -1)
+    with pytest.raises(workday.af.FormError, match="took longer"):
+        workday.run(page, resolver(), "unused.pdf")
+
+
+def test_personal_cell_falls_back_to_mobile_when_the_site_has_no_such_choice(page):
+    html = """<div data-automation-id="formField-phone"><label>Phone Device Type</label>
+    <button aria-haspopup="listbox" id="pd">Select One</button></div>
+    <script>document.getElementById('pd').onclick = () => { const u = document.createElement('ul'); u.setAttribute('role','listbox');
+    ['Select One','Mobile','Telephone'].forEach(c => { const li = document.createElement('li'); li.setAttribute('role','option'); li.innerText = c;
+    li.onclick = () => { document.getElementById('pd').innerText = c; u.remove(); }; u.appendChild(li); }); document.body.appendChild(u); };</script>"""
+    page.set_content(html)
+    field = workday.WField(kind="select", label="Phone Device Type", key="phone device type", selectors=["#pd"])
+    workday.fill_field(page, field, "Personal Cell")
+    assert page.inner_text("#pd") == "Mobile"
+
+
+def test_a_character_workday_refuses_is_dropped_from_a_resume_parsed_value(page):
+    html = """<div data-automation-id="formField-company"><label>Company</label>
+    <input type="text" id="co" value='Citizen [Observer] "Inc" {MN}'></div>"""
+    page.set_content(html)
+    assert workday.clean_illegal('Citizen [Observer] "Inc" {MN}') == "Citizen Observer Inc MN"
+    workday.fill_step(page, lambda f, current: ("skip", None))
+    assert page.input_value("#co") == "Citizen Observer Inc MN"
+
+
+def test_a_required_region_gets_the_state_and_a_county_is_skipped():
+    f = lambda label: workday.WField(kind="select", label=label, key=label.lower())  # noqa: E731
+    profile = dict(apply_answers.DEFAULT_PROFILE)
+    assert workday.workday_fix(f("Region"), profile) == ("fill", "Minnesota")
+    assert workday.workday_fix(f("State"), profile) == ("fill", "Minnesota")
+    assert workday.workday_fix(f("County"), profile) == ("skip", None)
+
+
+def test_a_required_date_available_is_today():
+    import datetime
+    f = workday.WField(kind="date", label="Date Available:", key="date")
+    outcome, value = workday.workday_fix(f, dict(apply_answers.DEFAULT_PROFILE))
+    assert outcome == "fill" and value == datetime.date.today().strftime("%m/%d/%Y")
+
+
+def test_country_territory_is_the_united_states_of_america_not_the_outlying_islands():
+    f = workday.WField(kind="select", label="Country / Territory", key="c")
+    assert workday.workday_fix(f, dict(apply_answers.DEFAULT_PROFILE)) == ("fill", "United States of America")
+    p = workday.WField(kind="combobox", label="Country / Territory Phone Code", key="p")
+    assert workday.workday_fix(p, dict(apply_answers.DEFAULT_PROFILE)) == ("fill", "United States of America (+1)")
+
+
+def test_a_blank_company_box_is_skipped_not_written():
+    f = workday.WField(kind="text", label="Company", key="co2", required=True)
+    resolver = workday.make_resolver(dict(apply_answers.DEFAULT_PROFILE), {}, {}, {"title": "t", "company": "c"}, runner=lambda *a, **k: None)
+    assert resolver(f, "") == ("skip", None)
+
+
+def test_a_do_you_agree_question_picks_the_yes_i_agree_option():
+    f = workday.WField(kind="select", label="Do you agree to the use of an automated tool? New York City residents are opted out.",
+                       key="ai", options=["Select One", "Yes, I agree", "No, I do not agree"])
+    assert workday.workday_fix(f, dict(apply_answers.DEFAULT_PROFILE)) == ("fill", "Yes, I agree")
+
+
+def test_degree_picks_bachelor_of_arts_and_outside_work_is_yes():
+    profile = dict(apply_answers.DEFAULT_PROFILE)
+    d = workday.WField(kind="select", label="Degree", key="d", options=["Select One", "Associate of Arts (AA)", "Bachelor of Arts (BA)", "Bachelor of Engineering (BE)"])
+    assert workday.workday_fix(d, profile) == ("fill", "Bachelor of Arts (BA)")
+    c = workday.WField(kind="select", label="Conflict of Interest If hired, do you expect outside employment?", key="c", options=["Select One", "Yes", "No"])
+    assert workday.workday_fix(c, profile) == ("fill", "Yes")
+
+
+def test_how_did_you_hear_falls_back_to_a_general_source(page):
+    html = """<div data-automation-id="formField-source"><div data-automation-id="multiSelectContainer"><input id="src" data-automation-id="searchBox"></div></div>"""
+    page.set_content(html)
+    assert workday._pick_combobox(page, '[id="src"]', "LinkedIn") is False  # nothing listed, nothing chosen, no crash
+
+
+def test_an_empty_first_work_entry_is_filled_with_the_current_role_and_a_second_is_left_alone():
+    profile = dict(apply_answers.DEFAULT_PROFILE)
+    W = workday.WField
+    assert workday.workday_fix(W(kind="text", label="Job Title", key="job title"), profile) == ("fill", "AI Generalist Expert")
+    assert workday.workday_fix(W(kind="text", label="Job Title", key="job title 2"), profile) is None
+    assert workday.workday_fix(W(kind="date", label="From", key="from"), profile) == ("fill", "08/2026")
+    assert workday.workday_fix(W(kind="date", label="To", key="to"), profile) == ("skip", None)
+    assert workday.workday_fix(W(kind="checkbox", label="I currently work here", key="cw"), profile) == ("fill", True)
+
+
+def test_a_resume_box_on_the_experience_step_gets_the_resume_but_a_cover_letter_box_does_not(page, tmp_path):
+    pdf = tmp_path / "resume.pdf"
+    pdf.write_bytes(b"%PDF-1.4 test")
+    page.set_content(
+        '<div data-automation-id="formField-resume"><label>Resume</label><input type="file" id="r"></div>'
+        '<div data-automation-id="formField-cover"><label>Cover Letter</label><input type="file" id="c"></div>')
+    assert workday.upload_missing(page, pdf) == 1
+    assert page.evaluate("document.querySelector('#r').files.length") == 1
+    assert page.evaluate("document.querySelector('#c').files.length") == 0

@@ -1134,3 +1134,53 @@ def test_an_account_made_on_an_earlier_try_is_signed_in_to_without_waiting_for_a
     assert result == "opened"
     assert not asked, "no mail was waited for"
     assert "Candidate Home" in page.inner_text("body")
+
+
+WORKDAY_NO_ACCOUNT_YET = """<div id="v"><h2>Sign In</h2><input type="text" data-automation-id="email">
+<input type="password" data-automation-id="password"><div id="err"></div>
+<button data-automation-id="signInSubmitButton">Sign In</button>
+<button data-automation-id="createAccountLink">Create Account</button></div>
+<script>
+const v = document.getElementById('v');
+v.addEventListener('click', e => {
+  const id = e.target.getAttribute('data-automation-id');
+  if (id == 'signInSubmitButton') document.getElementById('err').innerText = 'You may have entered the wrong email address or password.';
+  if (id == 'createAccountLink') {
+    v.innerHTML = '<h2>Create Account</h2><input type="text" data-automation-id="email"><input type="password" data-automation-id="password">' +
+      '<input type="password" data-automation-id="verifyPassword"><label><input type="checkbox" id="agree"> I agree to create a Candidate Home account</label>' +
+      '<button data-automation-id="createAccountSubmitButton">Create Account</button>';
+  }
+  if (id == 'createAccountSubmitButton') {
+    if (!document.getElementById('agree').checked) return;
+    document.body.innerHTML = '<p>Autofill with Resume</p>';
+  }
+});
+</script>"""
+
+
+def test_a_kept_password_that_is_not_an_account_falls_back_to_signing_up(page):
+    """GAF: the password was stored by an earlier try that stopped at the wall, so Sign In said wrong password."""
+    page.set_content(WORKDAY_NO_ACCOUNT_YET)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "Correct-horse1!"}
+    result = af.create_account(page, profile, link_getter=lambda since: ("", ""), existing=True)
+    assert result == "opened"
+    assert "Autofill with Resume" in page.inner_text("body")  # the terms box was ticked and the account made
+
+
+WORKDAY_EMAIL_BUTTON = """<div id="v"><button data-automation-id="GoogleSignInButton">Sign in with Google</button>
+<button data-automation-id="SignInWithEmailButton" onclick="document.getElementById('f').style.display='block'; this.style.display='none'">Sign in with email</button>
+<form id="f" style="display:none" onsubmit="event.preventDefault()"><input data-automation-id="email" type="text" aria-label="Email Address">
+<input type="password" aria-label="Password"><button data-automation-id="signInSubmitButton" type="submit">Sign In</button></form></div>"""
+
+
+def test_a_workday_sign_in_with_email_button_is_pressed_before_the_boxes_are_filled(page):
+    page.set_content(WORKDAY_EMAIL_BUTTON)
+    assert af._reveal_email_login(page) is True
+    assert page.locator("input[type=password]:visible").count() == 1
+    assert af._reveal_email_login(page) is False  # nothing left to press
+
+
+def test_a_workday_create_account_checkbox_is_ticked_even_when_its_wording_is_not_in_the_label(page):
+    page.set_content('<div><input id="c" type="checkbox" data-automation-id="createAccountCheckbox"><span></span></div><p>I declare</p>')
+    af._agree_to_terms(page)
+    assert page.is_checked("#c")
