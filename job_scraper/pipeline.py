@@ -5,7 +5,7 @@ Usage (from repo root):
     python job_scraper/pipeline.py search              # run queries, write raw JSON to _run_<today>/
     python job_scraper/pipeline.py process             # dedup + location tiers + fit -> candidates.json
     python job_scraper/pipeline.py update-seen         # merge run results into seen_jobs.json
-    python job_scraper/pipeline.py expire [--days 21]  # mark stale 'new' entries as 'expired'
+    python job_scraper/pipeline.py expire [--days 21]  # mark stale 'new' entries as 'expired', drop old dated ones
 
 Options:
     --run-dir PATH   use an existing run folder instead of _run_<today>
@@ -185,6 +185,29 @@ def _region_code(l):
     return None
 
 
+def _higher_grade_reloc_states():
+    """States Adam will relocate to and grades higher, other than Minnesota and Mississippi (those have city lists)."""
+    import scoring
+    return scoring.PREFERRED_STATES - {"MN", "MS"}
+
+
+# Tiers whose jobs are read, graded and listed. Other on-site relocation (Portland, OR) is dropped before grading.
+WANTED_TIERS = ("mn", "remote", "ms", "pref-reloc")
+
+
+def reloc_worth_listing(job):
+    """An on-site seat in a state he grades higher is listed only when it is high, or medium with entry-level evidence.
+
+    Measured 2026-11-30 on the day's fresh jobs: 188 such seats were worth reading, 91 of them medium and 7 high or
+    entry-level medium. The rest would bury the daily list, and the apply agent would not try them anyway.
+    """
+    import scoring
+    fit = (job.get("fit") or "").lower()
+    if fit == "high":
+        return True
+    return fit == "medium" and (bool(job.get("entry_evidence")) or bool(scoring.ENTRY_TITLE_RE.search(job.get("title") or "")))
+
+
 def loc_tier(loc, work_mode=None):
     loc = (loc or "").strip()
     l = loc.lower()
@@ -237,9 +260,12 @@ def loc_tier(loc, work_mode=None):
         return "remote"
     if "minnesota" in l or re.search(r",\s*mn\b", l):
         return "mn-other"
+    region = _region_code(l)
+    if region and region.upper() in _higher_grade_reloc_states():
+        return "pref-reloc"  # on-site, but a state Adam grades higher (CLAUDE.md, 2026-11-01)
     if "united states" in l or l.endswith(", us") or ", usa" in l:
         return "us-reloc"
-    if _region_code(l):
+    if region:
         return "us-reloc"
     if not loc:
         return "unknown"
@@ -526,6 +552,7 @@ def company_key(name):
     words = _norm_words(name)
     stripped = " ".join(_COMPANY_NOISE_RE.sub(" ", words).split())
     stripped = re.sub(r"(?<=\s)international$", "", stripped).strip()
+    stripped = re.sub(r"^the\s+(?=\S)", "", stripped)  # "The Pallet Company" is "Pallet"
     key = stripped or words
     return _COMPANY_ALIASES.get(key, key)
 
@@ -562,8 +589,8 @@ def _copy_earliest_found(dest, src):
             dest["found_at"] = src.get("found_at")
 
 
-# Better places first: Minnesota, then a remote seat, then the Gulf Coast. Anything else ranks last.
-_TIER_RANK = {"mn": 0, "remote": 1, "ms": 2}
+# Better places first: Minnesota, then a remote seat, then the Gulf Coast, then an on-site seat in a state he grades higher. Anything else ranks last.
+_TIER_RANK = {"mn": 0, "remote": 1, "ms": 2, "pref-reloc": 3}
 
 
 def _text_fingerprint(job):
@@ -886,11 +913,13 @@ def src_workingnomads():
 
 
 def src_hn_hiring():
+    # Only the `whoishiring` account posts the real monthly thread. A title search alone returns
+    # copycat posts first, and the account also posts "Who wants to be hired?" and "Freelancer?".
     search = _get_json(
         "https://hn.algolia.com/api/v1/search_by_date?"
-        "query=%22Ask%20HN%3A%20Who%20is%20hiring%3F%22&tags=story&hitsPerPage=1"
+        "query=%22Who%20is%20hiring%22&tags=story,author_whoishiring&hitsPerPage=6"
     )
-    hits = search.get("hits") or []
+    hits = [h for h in search.get("hits") or [] if re.match(r"\s*Ask HN: Who is hiring\?", h.get("title") or "", re.I)]
     if not hits:
         return []
     thread_id = hits[0]["objectID"]
@@ -1189,6 +1218,9 @@ def src_muse():
                 try:
                     data = _get_json(url, headers=headers)
                 except Exception as e:
+                    if not out and not errors and getattr(e, "code", None) in (404, 410):
+                        # The endpoint itself is gone (404 on every request since Nov 2026): one request, not eight.
+                        raise SkipSource(f"The Muse public API answers HTTP {e.code}; the endpoint is gone")
                     if page == 1:
                         errors.append(e)
                     break
@@ -1366,14 +1398,32 @@ HTTP_SOURCES = {
 def load_seen():
     if SEEN_PATH.exists():
         with open(SEEN_PATH, encoding="utf-8") as f:
-            return json.load(f)
+            doc = json.load(f)
+        for url, entry in (doc.get("seen") or {}).items():
+            entry.setdefault("url", url)  # not stored when it only repeats the key
+        return doc
     return {"seen": {}}
 
 
 def save_seen(doc):
-    with open(SEEN_PATH, "w", encoding="utf-8") as f:
-        json.dump(doc, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    """One entry per line, no `url` that only repeats the key, written to a temp file and swapped in.
+
+    The file holds every posting any search returned (about 300,000 by Nov 2026) and is rewritten after
+    each of the 7 daily searches. Indented, with the URL stored twice, it was 162 MB.
+    """
+    seen = doc.get("seen") or {}
+    rest = {k: v for k, v in doc.items() if k != "seen"}
+    tmp = SEEN_PATH.with_name(SEEN_PATH.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("{" + "".join(json.dumps(k) + ": " + json.dumps(v, ensure_ascii=False) + ", " for k, v in rest.items()))
+        f.write('"seen": {\n')
+        last = len(seen) - 1
+        for i, (url, entry) in enumerate(seen.items()):
+            slim = {k: v for k, v in entry.items() if not (k == "url" and v == url)}
+            f.write(json.dumps(url, ensure_ascii=False) + ": " + json.dumps(slim, ensure_ascii=False, separators=(",", ":"))
+                    + (",\n" if i < last else "\n"))
+        f.write("}}\n")
+    os.replace(tmp, SEEN_PATH)
 
 
 def run_dir(args):
@@ -1551,7 +1601,7 @@ def cmd_search(args):
     cfg = json.loads(QUERIES_PATH.read_text(encoding="utf-8"))
 
     queries = [q for q in cfg["cli_queries"] if q["name"] in selected([q["name"] for q in cfg["cli_queries"]], args)]
-    fails = 0
+    fails = http_fails = http_ok = 0
     settings = search_settings(cfg)
     jobage_days = getattr(args, "window_days", None) or search_window_days(settings)
     print(f"search window: last {jobage_days} day(s)", flush=True)
@@ -1580,15 +1630,20 @@ def cmd_search(args):
             (out_dir / f"{name}.json").write_text(
                 json.dumps({"results": results}, ensure_ascii=False), encoding="utf-8")
             print(f"OK {name} n={len(results)}", flush=True)
+            http_ok += 1
         except SkipSource as e:
             print(f"SKIP {name} ({e})", flush=True)
         except Exception as e:
             print(f"FAIL {name} {type(e).__name__}: {e}", flush=True)
-            fails += 1
+            http_fails += 1
 
-    if fails == 0 and not args.only and not getattr(args, "window_days", None):
+    # The posting window is only passed to the CLI queries. An HTTP source has its own fixed
+    # lookback, so one that is down must not hold the window at its maximum for every later run
+    # (The Muse did, Nov 7 to Nov 30 2026). Nothing answering at all is not a finished search.
+    answered = (len(queries) - fails) + http_ok
+    if fails == 0 and answered and not args.only and not getattr(args, "window_days", None):
         record_search_finished()
-    print(f"DONE fails={fails}")
+    print(f"DONE fails={fails + http_fails}")
     return 0
 
 
@@ -1748,7 +1803,7 @@ def cmd_process(args):
     # Read the posting for every job that is in a wanted location and has a
     # role family he could do. The grade needs the requirements, not the title.
     def worth_reading(j):
-        if j["tier"] not in ("mn", "remote", "ms"):
+        if j["tier"] not in WANTED_TIERS:
             return False
         return scoring.worth_reading(j)
 
@@ -1760,7 +1815,7 @@ def cmd_process(args):
         scoring.grade_job(j)
         cap_high_for_location(j)
         all_rows.append({"url": j.get("url"), "fit": j["fit"], "tier": j["tier"]})
-        if j["tier"] not in ("mn", "remote", "ms"):
+        if j["tier"] not in WANTED_TIERS or (j["tier"] == "pref-reloc" and not reloc_worth_listing(j)):
             skipped_loc += 1
             continue
         new.append(j)
@@ -1873,6 +1928,20 @@ def cmd_update_seen(args):
 # expire
 # ---------------------------------------------------------------------------
 
+# Sources that only return postings from the last few days (14 at most for the CLI searches, 21 for
+# Workable and Simplify). A posting from one of them cannot come back after PRUNE_DAYS, so its
+# seen-entry is dead weight. The other sources list every open posting however old, so their entries
+# are kept: dropping one would bring a job that is still open back as new.
+DATED_PORTALS = frozenset({"freehire-search", "linkedin-search", "jooble", "jsearch", "workable", "simplify"})
+PRUNE_DAYS = 45
+
+
+def prunable(entry, cutoff):
+    """A skipped or expired posting from a date-windowed source, first seen before `cutoff`."""
+    return (entry.get("status") in ("skipped", "expired") and entry.get("portal") in DATED_PORTALS
+            and (entry.get("first_seen") or "9999") < cutoff)
+
+
 def cmd_expire(args):
     doc = load_seen()
     seen = doc["seen"]
@@ -1882,10 +1951,20 @@ def cmd_expire(args):
         if v.get("status") == "new" and (v.get("first_seen") or "9999") < cutoff:
             v["status"] = "expired"
             expired += 1
-    if expired and not args.dry_run:
+    prune_days = getattr(args, "prune_days", PRUNE_DAYS)
+    drop = []
+    if prune_days and prune_days > 0:
+        prune_cutoff = (date.today() - timedelta(days=max(prune_days, args.days))).isoformat()
+        drop = [k for k, v in seen.items() if prunable(v, prune_cutoff)]
+    if (expired or drop) and not args.dry_run:
+        for k in drop:
+            del seen[k]
         save_seen(doc)
     verb = "would expire" if args.dry_run else "expired"
     print(f"{verb} {expired} entries (status=new, first_seen < {cutoff}); total {len(seen)}")
+    if prune_days and prune_days > 0:
+        verb = "would drop" if args.dry_run else "dropped"
+        print(f"{verb} {len(drop)} skipped/expired entries from dated sources older than {max(prune_days, args.days)} days")
     return 0
 
 
@@ -1930,6 +2009,8 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--window-days", type=int, help="search the last N days instead of the time since the last run")
     ap.add_argument("--days", type=int, default=21, help="expire threshold in days")
+    ap.add_argument("--prune-days", type=int, default=PRUNE_DAYS,
+                    help="drop skipped/expired entries from date-windowed sources older than this (0 keeps all)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
