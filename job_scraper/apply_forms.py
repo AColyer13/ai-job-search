@@ -839,6 +839,9 @@ def _apply_urls(html, page_url):
     return unique(primary), unique(hosted)
 
 
+SIGNIN_CONTROL = re.compile(r"sign-?in|log-?in|join-?now", re.I)
+
+
 def _split_controls(page):
     leaving, clicks = [], []
     try:
@@ -853,7 +856,10 @@ def _split_controls(page):
                 continue
             text = re.sub(r"\s+", " ", el.inner_text(timeout=1000) or "").strip().strip(" .>•")
             href = el.get_attribute("href") or ""
+            tracking = (el.get_attribute("data-tracking-control-name") or "") + " " + (el.get_attribute("data-modal") or "")
         except Exception:  # noqa: BLE001
+            continue
+        if SIGNIN_CONTROL.search(tracking):  # LinkedIn's public Apply button only opens its sign-in wall
             continue
         if not text or SKIP_APPLY_TEXT.search(text) or len(text) > 80:
             continue
@@ -871,6 +877,26 @@ def _split_controls(page):
     return leaving, clicks
 
 
+COOKIE_DECLINE = re.compile(
+    r"^(decline|reject|deny|refuse)( all| optional| non-?essential)?( cookies)?$|^(only )?(necessary|essential)( cookies)?( only)?$",
+    re.I,
+)
+
+
+def dismiss_cookie_banner(page):
+    """Decline optional cookies. Workable and others draw a backdrop that swallows every click until it is answered.
+    Only a decline or necessary-only button is pressed, never Accept. True when one was pressed."""
+    try:
+        button = page.get_by_role("button", name=COOKIE_DECLINE).first
+        if not button.count() or not button.is_visible():
+            return False
+        button.click(timeout=3000)
+        page.wait_for_timeout(500)
+        return True
+    except Exception:  # noqa: BLE001 - a banner that will not close is no worse than before
+        return False
+
+
 def _goto_url(page, url):
     page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
     try:
@@ -878,11 +904,13 @@ def _goto_url(page, url):
     except Exception:  # noqa: BLE001
         pass
     page.wait_for_timeout(2000)
+    dismiss_cookie_banner(page)
     return True
 
 
 def _open_next_application(page, seen):
     """One step toward the form: the page's apply address, then a visible Apply control, then a hosted job link."""
+    dismiss_cookie_banner(page)
     primary, hosted = _apply_urls(_page_html(page), page.url)
     for url in primary:
         if url in seen:
@@ -910,7 +938,10 @@ def _open_next_application(page, seen):
         if key in seen:
             continue
         seen.add(key)
-        return _click_for_form(page, el)
+        try:
+            return _click_for_form(page, el)
+        except Exception:  # noqa: BLE001 - a control that cannot be clicked (covered, or a login prompt) is skipped, not fatal
+            continue
     return False
 
 
