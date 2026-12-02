@@ -1130,6 +1130,33 @@ def _other_graduation_option(page, box, selector):
         return False
 
 
+def _sentence_option_index(texts):
+    """The sentence-style choice that says Adam is authorized and needs no sponsorship, else None."""
+    for i, t in enumerate(texts):
+        low = t.lower()
+        negated = bool(re.search(r"\b(does not|do not|not|no)\b.{0,12}\b(require|need)", low))
+        needs = bool(re.search(r"\b(requires?|needs?)\b", low)) and not negated
+        if not needs and "present employer only" not in low and re.search(r"authorized to work|eligible to work|not require|no sponsorship", low):
+            return i
+    return None
+
+
+def _pick_sentence_option(page, box, selector):
+    try:
+        box.press("Control+a")
+        box.press("Backspace")
+        page.wait_for_timeout(500)
+        options = _visible_options(page, selector)
+        texts = [t.strip() for t in options.all_inner_texts()]
+        i = _sentence_option_index(texts)
+        if i is None:
+            return False
+        options.nth(i).click(timeout=4000)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _fill_combobox(page, f, value):
     box = page.locator(f.selectors[0]).first
     box.click(timeout=4000)
@@ -1146,6 +1173,11 @@ def _fill_combobox(page, f, value):
         # so the true answer is the list's "Other", never a made-up future year. Typing the year emptied the list: clear it.
         other = _other_graduation_option(page, box, f.selectors[0])
         if other:
+            return
+    if pick is None and not texts and ((str(value).strip().lower() == "yes" and re.search(r"authoriz|eligib|right to work", f.key)) or (str(value).strip().lower() == "no" and re.search(r"sponsor", f.key))):
+        # SMX lists "Candidate is authorized to work in the United States for any employer." and never says Yes,
+        # so typing "Yes" emptied the list. Clear the box and choose the sentence that means the answer.
+        if _pick_sentence_option(page, box, f.selectors[0]):
             return
     if pick is None:
         page.keyboard.press("Enter")

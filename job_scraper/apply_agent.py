@@ -1341,7 +1341,8 @@ Adam's question: {question}
             reason = job.get("reason") or ""
             cookie = "workable.com" in (job.get("url") or "") and "no application form found" in reason
             graduation = "graduat" in reason.lower() and "no option matches" in reason
-            if job["status"] != "handed_off" or not (cookie or graduation) or self.FIXED_2026_12_01 in job.get("reopened", []):
+            sentence = "authoriz" in reason.lower() and "no option matches" in reason and "choices: []" in reason
+            if job["status"] != "handed_off" or not (cookie or graduation or sentence) or self.FIXED_2026_12_01 in job.get("reopened", []):
                 continue
             if not auto_apply_ok(job, fits):
                 continue

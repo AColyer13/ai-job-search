@@ -36,3 +36,10 @@ def test_a_job_is_reopened_only_once(env):
     job["status"] = "handed_off"
     job["reason"] = NOFORM
     assert agent.reopen_fixed() == 0 and job["status"] == "handed_off"
+
+
+def test_a_work_authorization_list_stop_is_reopened(env):
+    agent, tg, forms, job = make_agent(env, BASIC)
+    job.update(status="handed_off", fit="high", url=URL + "9",
+               reason="Could not fill a required field (work authorization): no option matches 'Yes' (choices: [])")
+    assert agent.reopen_fixed() == 1 and job["status"] == "queued"
