@@ -49,3 +49,21 @@ def test_a_rippling_page_that_showed_no_form_is_reopened(env):
     agent, tg, forms, job = make_agent(env, BASIC)
     job.update(status="handed_off", fit="high", url="https://ats.rippling.com/proshop/jobs/889b7b01", reason=NOFORM + " (no resume upload)")
     assert agent.reopen_fixed() == 1 and job["status"] == "queued"
+
+
+def test_saving_state_survives_a_brief_file_lock(env, monkeypatch):
+    """2026-12-01 21:20: Windows refused the swap of apply_state.tmp while another process read the file, and the listener crashed."""
+    import pathlib
+    agent, tg, forms, job = make_agent(env, BASIC)
+    real, calls = pathlib.Path.replace, {"n": 0}
+
+    def flaky(self, target):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise PermissionError("[WinError 5] Access is denied")
+        return real(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    agent.save()
+    assert calls["n"] == 3 and agent.state_path.exists()

@@ -480,7 +480,14 @@ class Agent:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.jobs, indent=1, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.state_path)
+        for attempt in range(6):  # Windows refuses the swap while a reader (a report, a backup, antivirus) holds the file
+            try:
+                tmp.replace(self.state_path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
 
     def browser(self):
         return self.browser_factory(self.headed) if self.browser_factory is open_browser else self.browser_factory()
