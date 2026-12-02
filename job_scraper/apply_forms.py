@@ -1073,6 +1073,31 @@ def _visible_options(page, field_selector):
     return page.locator(scope)
 
 
+NOT_A_YEAR_OPTION = re.compile(r"^(other|n/?a|not applicable|already graduated|graduated|none of the above)$", re.I)
+
+
+def _is_past_year(value):
+    text = str(value).strip()
+    from datetime import date
+    return bool(re.fullmatch(r"(19|20)\d\d", text)) and int(text) <= date.today().year
+
+
+def _other_graduation_option(page, box, selector):
+    try:
+        box.press("Control+a")
+        box.press("Backspace")
+        page.wait_for_timeout(500)
+        options = _visible_options(page, selector)
+        texts = [t.strip() for t in options.all_inner_texts()]
+        pick = next((t for t in texts if NOT_A_YEAR_OPTION.match(t)), None)
+        if pick is None:
+            return False
+        options.nth(texts.index(pick)).click(timeout=4000)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _fill_combobox(page, f, value):
     box = page.locator(f.selectors[0]).first
     box.click(timeout=4000)
@@ -1084,6 +1109,12 @@ def _fill_combobox(page, f, value):
     options = _visible_options(page, f.selectors[0])
     texts = [t.strip() for t in options.all_inner_texts()]
     pick = best_option(texts, typed_value) or best_option(texts, value) or (texts[0] if texts and f.key.startswith(("location", "current location", "home location", "your location")) else None)
+    if pick is None and _is_past_year(value) and "graduat" in f.key:
+        # "Expected graduation year" lists only future years plus "Other" (SeatGeek: 2027-2030, Other). Adam finished in 2019,
+        # so the true answer is the list's "Other", never a made-up future year. Typing the year emptied the list: clear it.
+        other = _other_graduation_option(page, box, f.selectors[0])
+        if other:
+            return
     if pick is None:
         page.keyboard.press("Enter")
         try:

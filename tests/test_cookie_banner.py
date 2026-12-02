@@ -62,3 +62,44 @@ def test_an_apply_button_that_cannot_be_clicked_ends_as_no_form_not_a_crash(page
     import pytest
     with pytest.raises(af.FormError):
         af.discover(page, "https://careers.example.org/jobs/6")
+
+
+YEARS = """<input id="g" role="combobox"><ul id="lb"></ul><p id="shown"></p>
+<script>
+{
+const names = ["2027", "2028", "2029", "2030", "Other"];
+const box = document.getElementById("g"), lb = document.getElementById("lb");
+function draw() {
+  lb.innerHTML = "";
+  names.filter(n => n.toLowerCase().includes(box.value.toLowerCase())).forEach(n => {
+    const li = document.createElement("li"); li.setAttribute("role", "option"); li.textContent = n;
+    li.onclick = () => { document.getElementById("shown").textContent = n; lb.innerHTML = ""; };
+    lb.appendChild(li);
+  });
+}
+box.addEventListener("input", draw); box.addEventListener("focus", draw); box.addEventListener("click", draw);
+}
+</script>"""
+
+
+def _grad_field(key="what is your expected graduation year"):
+    return af.Field(kind="combobox", label=key, key=key, required=True, options=[], selectors=["#g"])
+
+
+def test_expected_graduation_year_picks_other_when_only_future_years_are_listed(page):
+    """SeatGeek's New Grad form lists 2027-2030 and Other. Adam graduated in 2019, so the answer is Other."""
+    page.set_content(YEARS)
+    af._fill_one(page, _grad_field(), "2019")
+    assert page.locator("#shown").inner_text() == "Other"
+
+
+def test_a_year_that_is_listed_is_still_chosen_as_is(page):
+    page.set_content(YEARS.replace('["2027"', '["2019", "2027"'))
+    af._fill_one(page, _grad_field(), "2019")
+    assert page.locator("#shown").inner_text() == "2019"
+
+
+def test_the_other_choice_is_only_for_graduation_questions(page):
+    page.set_content(YEARS)
+    af._fill_one(page, _grad_field("what year did you start"), "2019")
+    assert page.locator("#shown").inner_text() == ""  # never "Other" for a question that is not about graduation
