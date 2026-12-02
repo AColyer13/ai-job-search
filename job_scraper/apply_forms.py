@@ -974,6 +974,28 @@ def _open_next_application(page, seen):
             return _click_for_form(page, el)
         except Exception:  # noqa: BLE001 - a control that cannot be clicked (covered, or a login prompt) is skipped, not fatal
             continue
+    return _click_apply_label(page, seen)
+
+
+BARE_APPLY_LABEL = re.compile(r"^apply( now| for this job| to this job| for this position)?$", re.I)
+
+
+def _click_apply_label(page, seen):
+    """Rippling's 'Apply now' is a bare span inside a div, not a link or button, so the control scan misses it."""
+    try:
+        labels = page.get_by_text(BARE_APPLY_LABEL).all()[:4]
+    except Exception:  # noqa: BLE001
+        return False
+    for el in labels:
+        key = "label:" + page.url
+        if key in seen:
+            return False
+        seen.add(key)
+        try:
+            if el.is_visible():
+                return _click_for_form(page, el)
+        except Exception:  # noqa: BLE001
+            continue
     return False
 
 
@@ -1065,6 +1087,8 @@ def read_form(page, ats, target):
             f.options = _combobox_options(page, f)
     if not [f for f in form.fields if f.kind != "file" or f.required]:
         walled = blocker_on_page(page)
+        if any(re.search(r"captcha-delivery\.com|datadome|hcaptcha\.com/captcha|challenges\.cloudflare\.com", fr.url or "", re.I) for fr in page.frames):
+            raise FormError("a robot check (DataDome or similar) blocked the page; the agent does not get around robot checks")
         if not walled and re.search(r"(^|\.)(linkedin|indeed)\.com", urllib.parse.urlparse(page.url).netloc or "", re.I):
             walled = "account or login required: the Apply button on this job board needs the board's own sign-in"
         raise FormError("no application form found on the page" + (f" ({walled})" if walled else ""))

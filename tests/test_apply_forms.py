@@ -1191,3 +1191,13 @@ def test_a_job_board_page_with_only_a_sign_in_apply_button_is_logged_as_login_re
     serve_page(page, "https://www.linkedin.com/jobs/view/x-1", board)
     with pytest.raises(af.FormError, match=r"no application form found on the page \(account or login required"):
         af.discover(page, "https://www.linkedin.com/jobs/view/x-1")
+
+
+def test_a_captcha_frame_on_a_page_with_no_form_is_logged_as_a_robot_check(page):
+    html = '<html><body><h1>Easy apply</h1><iframe src="about:blank" name="x"></iframe></body></html>'
+    serve_page(page, "https://careers.example.org/jobs/9", html)
+    page.evaluate("""() => { const f = document.createElement('iframe'); f.src = 'https://geo.captcha-delivery.com/captcha/'; document.body.appendChild(f); }""")
+    page.route("https://geo.captcha-delivery.com/**", lambda r: r.fulfill(status=200, content_type="text/html", body="<html></html>"))
+    page.wait_for_timeout(500)
+    with pytest.raises(af.FormError, match="robot check"):
+        af.read_form(page, "", "https://careers.example.org/jobs/9")
