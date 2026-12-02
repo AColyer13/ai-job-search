@@ -43,3 +43,9 @@ def test_a_work_authorization_list_stop_is_reopened(env):
     job.update(status="handed_off", fit="high", url=URL + "9",
                reason="Could not fill a required field (work authorization): no option matches 'Yes' (choices: [])")
     assert agent.reopen_fixed() == 1 and job["status"] == "queued"
+
+
+def test_a_rippling_page_that_showed_no_form_is_reopened(env):
+    agent, tg, forms, job = make_agent(env, BASIC)
+    job.update(status="handed_off", fit="high", url="https://ats.rippling.com/proshop/jobs/889b7b01", reason=NOFORM + " (no resume upload)")
+    assert agent.reopen_fixed() == 1 and job["status"] == "queued"

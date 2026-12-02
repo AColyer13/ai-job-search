@@ -598,6 +598,9 @@ def create_account(page, profile, code_getter=None, link_getter=None, existing=F
     return "opened"
 
 
+CAPTCHA_FRAME = re.compile(r"hcaptcha\.com/captcha|captcha-delivery\.com|challenges\.cloudflare\.com|recaptcha/api2/bframe", re.I)
+
+
 def blocker_on_page(page):
     """A reason a person must take over (CAPTCHA, login, code), or ''."""
     for selector, reason in BLOCKER_SELECTORS:
@@ -606,6 +609,13 @@ def blocker_on_page(page):
                 return reason
         except Exception:  # noqa: BLE001 - a selector problem is not a blocker
             continue
+    try:
+        # A challenge can sit in a frame inside a frame (iCIMS holds the form in one and hCaptcha in another) or be
+        # DataDome's page (SmartRecruiters). Those jobs ended as "no application form found"; they are robot checks.
+        if any(CAPTCHA_FRAME.search(fr.url or "") for fr in page.frames):
+            return "CAPTCHA"
+    except Exception:  # noqa: BLE001
+        pass
     text = _scan_text(page)
     for pattern, reason in BLOCKER_TEXT:
         if re.search(pattern, text, re.I):
@@ -940,6 +950,16 @@ def _goto_url(page, url):
     return True
 
 
+LOCALE_SEGMENT = re.compile(r"^/[a-z]{2}(?:-[A-Za-z0-9]{2,4})?(?=/)")
+
+
+def _locale_variant(url, here):
+    """The same posting in another language (Rippling lists /de-DE/, /en-AU/ ... as alternates). Opening it is a detour."""
+    a, b = urllib.parse.urlparse(url), urllib.parse.urlparse(here)
+    strip = lambda path: LOCALE_SEGMENT.sub("", path, count=1).rstrip("/")  # noqa: E731
+    return a.netloc == b.netloc and a.path != b.path and strip(a.path) == strip(b.path)
+
+
 def _open_next_application(page, seen):
     """One step toward the form: the page's apply address, then a visible Apply control, then a hosted job link."""
     dismiss_cookie_banner(page)
@@ -958,12 +978,13 @@ def _open_next_application(page, seen):
             continue
         seen.add(url)
         return _follow_apply(page, el)
+    hosted = [u for u in hosted if not _locale_variant(u, page.url)]
     for url in hosted:
         if url in seen:
             continue
         seen.add(url)
         return _goto_url(page, url)
-    if not hosted and _follow_hosted_apply(page, seen):
+    if not hosted and not clicks and _follow_hosted_apply(page, seen):  # a visible Apply control comes first: the page's own footer links are not the form
         return True
     for text, el in clicks:
         key = "click:" + text[:80]
@@ -973,28 +994,6 @@ def _open_next_application(page, seen):
         try:
             return _click_for_form(page, el)
         except Exception:  # noqa: BLE001 - a control that cannot be clicked (covered, or a login prompt) is skipped, not fatal
-            continue
-    return _click_apply_label(page, seen)
-
-
-BARE_APPLY_LABEL = re.compile(r"^apply( now| for this job| to this job| for this position)?$", re.I)
-
-
-def _click_apply_label(page, seen):
-    """Rippling's 'Apply now' is a bare span inside a div, not a link or button, so the control scan misses it."""
-    try:
-        labels = page.get_by_text(BARE_APPLY_LABEL).all()[:4]
-    except Exception:  # noqa: BLE001
-        return False
-    for el in labels:
-        key = "label:" + page.url
-        if key in seen:
-            return False
-        seen.add(key)
-        try:
-            if el.is_visible():
-                return _click_for_form(page, el)
-        except Exception:  # noqa: BLE001
             continue
     return False
 
