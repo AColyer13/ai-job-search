@@ -950,6 +950,7 @@ def _goto_url(page, url):
     return True
 
 
+NOT_A_PAGE = re.compile(r"\.(md|txt|json|xml|rss|pdf)(\?|#|$)", re.I)  # Workable links a markdown copy of the posting "for ChatGPT or Claude"
 LOCALE_SEGMENT = re.compile(r"^/[a-z]{2}(?:-[A-Za-z0-9]{2,4})?(?=/)")
 
 
@@ -978,7 +979,7 @@ def _open_next_application(page, seen):
             continue
         seen.add(url)
         return _follow_apply(page, el)
-    hosted = [u for u in hosted if not _locale_variant(u, page.url)]
+    hosted = [u for u in hosted if not _locale_variant(u, page.url) and not NOT_A_PAGE.search(u)]
     for url in hosted:
         if url in seen:
             continue

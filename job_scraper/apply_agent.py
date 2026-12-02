@@ -1330,7 +1330,7 @@ Adam's question: {question}
             self.save()
         return reopened
 
-    FIXED_2026_12_01 = "fixed-2026-12-01"
+    FIXED_2026_12_02 = "fixed-2026-12-02"
 
     def reopen_fixed(self, fits=("high", "medium")):
         """Jobs stopped by a cause fixed on 2026-12-01 get one more try: a Workable page behind a cookie dialog, and a
@@ -1342,11 +1342,11 @@ Adam's question: {question}
             cookie = re.search(r"workable\.com|ats\.rippling\.com", job.get("url") or "") and "no application form found" in reason
             graduation = "graduat" in reason.lower() and "no option matches" in reason
             sentence = "authoriz" in reason.lower() and "no option matches" in reason and "choices: []" in reason
-            if job["status"] != "handed_off" or not (cookie or graduation or sentence) or self.FIXED_2026_12_01 in job.get("reopened", []):
+            if job["status"] != "handed_off" or not (cookie or graduation or sentence) or self.FIXED_2026_12_02 in job.get("reopened", []):
                 continue
             if not auto_apply_ok(job, fits):
                 continue
-            job["reopened"] = list(job.get("reopened", [])) + [self.FIXED_2026_12_01]
+            job["reopened"] = list(job.get("reopened", [])) + [self.FIXED_2026_12_02]
             job["status"], job["reason"], job["updated"] = "queued", "", self.now()
             job["answers"], job["fields"], job["pending"], job["drafts"], job["asked"] = {}, {}, [], {}, None
             reopened += 1

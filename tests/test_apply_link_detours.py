@@ -36,3 +36,15 @@ def test_a_challenge_frame_is_a_robot_check(page):
     page.goto("https://jobs.example.org/p/1")
     page.wait_for_timeout(500)
     assert af.blocker_on_page(page) == "CAPTCHA"
+
+
+def test_a_markdown_copy_of_the_posting_is_not_followed(page):
+    """Workable's job board links 'https://jobs.workable.com/jobs/<id>.md' (for ChatGPT or Claude). It has no form."""
+    assert af.NOT_A_PAGE.search("https://jobs.workable.com/jobs/7b5fd7da-a139.md")
+    assert not af.NOT_A_PAGE.search("https://jobs.workable.com/view/abc/remote-engineer")
+    posting = ('<html><body><h1>Engineer</h1><a href="https://jobs.example.org/jobs/7b5f.md">Use in ChatGPT or Claude</a>'
+               '<button onclick="location.href=\'/jobs/8/apply\'">Apply now</button></body></html>')
+    from test_apply_forms import OWN_SITE
+    serve_page(page, "https://jobs.example.org/jobs/8", posting)
+    serve_page(page, "https://jobs.example.org/jobs/8/apply", OWN_SITE)
+    assert af.discover(page, "https://jobs.example.org/jobs/8").url.endswith("/jobs/8/apply")
