@@ -1184,3 +1184,10 @@ def test_a_workday_create_account_checkbox_is_ticked_even_when_its_wording_is_no
     page.set_content('<div><input id="c" type="checkbox" data-automation-id="createAccountCheckbox"><span></span></div><p>I declare</p>')
     af._agree_to_terms(page)
     assert page.is_checked("#c")
+
+
+def test_a_job_board_page_with_only_a_sign_in_apply_button_is_logged_as_login_required(page):
+    board = '<html><body><h1>Software Engineer I</h1><a href="/login">Sign in</a><button>Apply</button></body></html>'
+    serve_page(page, "https://www.linkedin.com/jobs/view/x-1", board)
+    with pytest.raises(af.FormError, match=r"no application form found on the page \(account or login required"):
+        af.discover(page, "https://www.linkedin.com/jobs/view/x-1")

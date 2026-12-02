@@ -434,6 +434,7 @@ def test_the_daily_list_shows_a_green_check_or_a_red_x_from_the_applied_log():
     ("a robot check (Cloudflare or similar) blocked the page; the agent does not get around robot checks", "blocked"),
     ("no application form found on the page (account or login required)", "blocked"),
     ("the project has no answer yet for: describe your account setup", "gap"),
+    ("no application form found on the page (account or login required: the Apply button on this job board needs the board's own sign-in)", "blocked"),
     ("no application form found on the page", "other"),
     ("no application form found on the page (no resume upload)", "other"),
     ("Clicked Submit, never saw a confirmation page, never received an email. AI tried; Adam needs to apply.", "gap"),

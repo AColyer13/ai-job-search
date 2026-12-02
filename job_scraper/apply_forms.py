@@ -1065,6 +1065,8 @@ def read_form(page, ats, target):
             f.options = _combobox_options(page, f)
     if not [f for f in form.fields if f.kind != "file" or f.required]:
         walled = blocker_on_page(page)
+        if not walled and re.search(r"(^|\.)(linkedin|indeed)\.com", urllib.parse.urlparse(page.url).netloc or "", re.I):
+            walled = "account or login required: the Apply button on this job board needs the board's own sign-in"
         raise FormError("no application form found on the page" + (f" ({walled})" if walled else ""))
     form.blocker = blocker_on_page(page)
     if not ats and not form.blocker and not any(f.kind == "file" for f in form.fields):
