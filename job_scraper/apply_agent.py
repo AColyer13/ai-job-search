@@ -1330,6 +1330,29 @@ Adam's question: {question}
             self.save()
         return reopened
 
+    FIXED_2026_12_01 = "fixed-2026-12-01"
+
+    def reopen_fixed(self, fits=("high", "medium")):
+        """Jobs stopped by a cause fixed on 2026-12-01 get one more try: a Workable page behind a cookie dialog, and a
+        graduation-year dropdown that lists only future years. Each job is reopened once (it carries the marker), and only
+        when the agent would try it today (High, or entry-level Medium). Nothing was submitted, so no repeat application."""
+        reopened = 0
+        for job in self.jobs.values():
+            reason = job.get("reason") or ""
+            cookie = "workable.com" in (job.get("url") or "") and "no application form found" in reason
+            graduation = "graduat" in reason.lower() and "no option matches" in reason
+            if job["status"] != "handed_off" or not (cookie or graduation) or self.FIXED_2026_12_01 in job.get("reopened", []):
+                continue
+            if not auto_apply_ok(job, fits):
+                continue
+            job["reopened"] = list(job.get("reopened", [])) + [self.FIXED_2026_12_01]
+            job["status"], job["reason"], job["updated"] = "queued", "", self.now()
+            job["answers"], job["fields"], job["pending"], job["drafts"], job["asked"] = {}, {}, [], {}, None
+            reopened += 1
+        if reopened:
+            self.save()
+        return reopened
+
     def recover(self):
         """A crash mid-submit is not retried. A job left waiting on a person is finished or skipped."""
         for job in list(self.jobs.values()):
@@ -1396,10 +1419,11 @@ Adam's question: {question}
     def serve(self, minutes=None, idle_exit=False, wait=25, listen=False, fits=("high", "medium"), limit=10):
         deadline = self.now() + minutes * 60 if minutes else None
         initialized = False
+        poll_failures = 0
         while True:
             if not initialized:
                 self.recover()
-                reopened = self.reopen_unfilled()
+                reopened = self.reopen_unfilled() + self.reopen_fixed()
                 if reopened:
                     self.say(f"🔁 Trying {reopened} job{'s' if reopened != 1 else ''} again that I had handed back only because of the site's address.")
                 self.reconcile()
@@ -1427,9 +1451,12 @@ Adam's question: {question}
                 events = self.tg.poll(0 if worked else wait)
             except telegram_notify.TelegramError as e:
                 print(f"telegram poll failed: {e}", file=sys.stderr)
-                self.note_error("telegram_poll", e)
-                time.sleep(5)
+                poll_failures += 1
+                if poll_failures == 6:  # Telegram's own 502s and resets clear in seconds; a run of them is worth a line
+                    self.note_error("telegram_poll", e)
+                time.sleep(min(5 * poll_failures, 60))
                 continue
+            poll_failures = 0
             for ev in events:
                 self.handle(ev)
 
