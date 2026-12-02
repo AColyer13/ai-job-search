@@ -303,3 +303,11 @@ def test_the_self_identify_signature_lines_are_filled_with_his_name_and_todays_d
     when = workday.WField(kind="date", label="Date", key="date")
     assert workday.workday_fix(name, profile) == ("fill", "Adam Colyer")
     assert workday.workday_fix(when, profile) == ("fill", datetime.date.today().strftime("%m/%d/%Y"))
+
+
+def test_school_combobox_and_document_category_are_answered():
+    profile = dict(apply_answers.DEFAULT_PROFILE)
+    school = workday.WField(kind="combobox", label="School or University", key="school or university")
+    category = workday.WField(kind="combobox", label="Category", key="category")
+    assert workday.workday_fix(school, profile) == ("fill", "University of St. Thomas")
+    assert workday.workday_fix(category, profile) == ("fill", "Resume")

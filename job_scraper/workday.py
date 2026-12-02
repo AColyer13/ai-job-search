@@ -200,6 +200,10 @@ def fill_field(page, f, value):
         tries = [str(value)]
         if re.search(r"hear about|source", f.label or "", re.I):
             tries += ["LinkedIn", "Job Board", "Corporate Career Site", "Career Site", "Website", "Internet", "Social Media", "Other"]
+        if re.search(r"^category", f.label or "", re.I):
+            tries += ["Resume/CV", "CV", "Curriculum", "Other", ""]  # the kind of document: an empty search lists everything and the first one is taken
+        if re.search(r"school|university", f.label or "", re.I):
+            tries += ["University of Saint Thomas", "Other"]  # never a different school: "St. Thomas More College" is not his
         for term in dict.fromkeys(tries):  # the site may not list LinkedIn: fall back to the nearest general source
             if _pick_combobox(page, sel, term):
                 break
@@ -361,7 +365,9 @@ def workday_fix(f, profile):
         return "fill", True
     if first and f.kind == "textarea" and plain in ("role description", "description", "responsibilities"):
         return "fill", "Providing expertise in AI to improve models for a top AI lab."
-    if first and f.kind == "text" and re.fullmatch(r"(school|university|school or university|institution)", plain):
+    if f.kind == "combobox" and plain == "category":
+        return "fill", "Resume"  # the kind of document the uploaded file is
+    if first and f.kind in ("text", "combobox") and re.fullmatch(r"(school|university|school or university|institution)", plain):
         return "fill", "University of St. Thomas"
     if first and f.kind in ("text", "combobox") and plain == "field of study":
         return "fill", "Marketing"
@@ -488,6 +494,7 @@ def upload_missing(page, path):
                 continue
             box.set_input_files(str(path))
             done += 1
+            break  # one resume: a second file box on the step is for other documents and would ask for its own category
         if not done:
             buttons = page.locator("[data-automation-id=select-files]")
             if buttons.count() and not page.locator("[data-automation-id=file-upload-successful]").count():

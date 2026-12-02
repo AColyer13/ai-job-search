@@ -445,6 +445,37 @@ def _open_email_link(page, profile, link_getter):
     return _sign_in(page, profile)
 
 
+def _recover_by_reset(page, profile, link_getter):
+    """Sign-up on some tenants (Palo Alto, HPE) answers "created" for an email that already has an account and sends no
+    verification mail, so the kept password may not be that account's. Workday's own Forgot Password sends a reset link
+    (from the tenant's own mail domain); open it, set the kept password, and sign in. Returns True when signed in."""
+    try:
+        started = time.time()
+        _reveal_email_login(page)
+        page.locator("[data-automation-id=forgotPasswordLink]").first.click(force=True, timeout=5000)
+        page.wait_for_timeout(2000)
+        page.locator("[data-automation-id=email]").first.fill((profile or {}).get("email") or "", timeout=4000)
+        page.get_by_text("Reset Password").last.click(force=True, timeout=5000)
+        page.wait_for_timeout(2500)
+        url, _note = link_getter(started - 30)
+        if not url or "reset" not in url.lower():
+            return False
+        page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+        page.wait_for_timeout(4000)
+        boxes = page.locator("input[type=password]:visible")
+        if not boxes.count():
+            return False
+        for i in range(boxes.count()):
+            boxes.nth(i).fill(profile["account_password"], timeout=4000)
+        if not _click_named(page, re.compile(r"reset|submit|save|update|continue", re.I), ("button",)):
+            page.locator("[data-automation-id=click_filter]").last.click(force=True, timeout=4000)
+        page.wait_for_timeout(4000)
+        _reveal_email_login(page)
+        return _sign_in_to_existing(page, profile)
+    except Exception:  # noqa: BLE001 - recovery is a last try: the caller reports the unverified account
+        return False
+
+
 def _reveal_email_login(page):
     """Newer Workday sign-in pages offer Apple, Google and a "Sign in with email" button; the email and password boxes come after it."""
     try:
@@ -547,8 +578,9 @@ def create_account(page, profile, code_getter=None, link_getter=None, existing=F
             _click_named(page, re.compile(r"submit|continue|verify", re.I))
         return "opened"
     try:  # some Workday tenants (Palo Alto) send no mail: signup lands back on the sign-in choices, so sign in with what was just made
-        if page.locator("[data-automation-id=SignInWithEmailButton]:visible").count() and _sign_in_to_existing(page, profile):
-            return "captcha" if _robotish(page) else "opened"
+        if page.locator("[data-automation-id=SignInWithEmailButton]:visible").count():
+            if _sign_in_to_existing(page, profile) or (link_getter and _recover_by_reset(page, profile, link_getter)):
+                return "captcha" if _robotish(page) else "opened"
     except Exception:  # noqa: BLE001
         pass
     if link_getter and (EMAIL_LINK_PAGE.search(_body_text(page) or "") or _is_sign_in_page(page)):
