@@ -1087,8 +1087,8 @@ def read_form(page, ats, target):
             f.options = _combobox_options(page, f)
     if not [f for f in form.fields if f.kind != "file" or f.required]:
         walled = blocker_on_page(page)
-        if any(re.search(r"captcha-delivery\.com|datadome|hcaptcha\.com/captcha|challenges\.cloudflare\.com", fr.url or "", re.I) for fr in page.frames):
-            raise FormError("a robot check (DataDome or similar) blocked the page; the agent does not get around robot checks")
+        if walled == "CAPTCHA":
+            raise FormError("a robot check (a captcha frame) blocked the page; the agent does not get around robot checks")
         if not walled and re.search(r"(^|\.)(linkedin|indeed)\.com", urllib.parse.urlparse(page.url).netloc or "", re.I):
             walled = "account or login required: the Apply button on this job board needs the board's own sign-in"
         raise FormError("no application form found on the page" + (f" ({walled})" if walled else ""))
