@@ -340,7 +340,7 @@ def test_a_click_the_site_will_not_take_is_a_robot_check_not_a_crash(page):
     page.set_content('<form><button type="submit">Submit application</button></form>'
                      '<div style="position:fixed;inset:0;background:#fff;z-index:9">overlay</div>')
     status, detail = af.submit(page)
-    assert status == "blocked" and "robot check" in detail
+    assert status == "blocked" and "robot check" in detail, (status, detail)
 
 
 def test_the_reCAPTCHA_image_challenge_counts_as_a_blocker_only_while_it_shows(page):
@@ -1201,3 +1201,28 @@ def test_a_captcha_frame_on_a_page_with_no_form_is_logged_as_a_robot_check(page)
     page.wait_for_timeout(500)
     with pytest.raises(af.FormError, match="robot check"):
         af.read_form(page, "", "https://careers.example.org/jobs/9")
+
+
+def _posting_form(page, reply_status, reply_body):
+    html = ('<html><body><form id="f"><label for="e">Email *</label><input id="e" name="e" required value="a@b.co">'
+            '<button type="submit">Submit Application</button></form>'
+            '<script>document.getElementById("f").addEventListener("submit", e => { e.preventDefault();'
+            ' fetch("/api/application/submit", {method: "POST", body: "x"}); });</script></body></html>')
+    serve_page(page, "https://jobs.example.org/x/application", html)
+    page.route("https://jobs.example.org/api/application/submit",
+               lambda r: r.fulfill(status=reply_status, content_type="application/json", body=reply_body))
+    page.goto("https://jobs.example.org/x/application")
+
+
+def test_a_spam_reply_to_the_submit_click_is_a_robot_check(page, monkeypatch):
+    monkeypatch.setattr(af, "SUBMIT_WAIT_MS", 4000)
+    _posting_form(page, 200, '{"errors":["Application flagged as spam"]}')
+    status, detail = af._press_submit(page)
+    assert status == "blocked" and "robot check" in detail, (status, detail)
+
+
+def test_an_unexplained_submit_keeps_what_the_site_replied(page, monkeypatch):
+    monkeypatch.setattr(af, "SUBMIT_WAIT_MS", 2500)
+    _posting_form(page, 200, '{"ok":"queued"}')
+    status, detail = af._press_submit(page)
+    assert status == "unknown" and "the site replied: 200" in detail and "queued" in detail, (status, detail)

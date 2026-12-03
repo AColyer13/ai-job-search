@@ -1411,6 +1411,33 @@ def _unanswered_required(page):
         return []
 
 
+SPAM_REPLY = re.compile(r"spam|recaptcha|captcha|bot detected|suspicious activity|unusual activity", re.I)
+
+
+def _watch_submit_replies(page):
+    """Collect what the site answers to the Submit click (the POST responses), so a click that shows nothing on the page
+    still leaves a reason in the log. The list fills while the click is being waited on; bodies are cut short."""
+    replies = []
+
+    def on_response(resp):
+        try:
+            if resp.request.method != "POST":
+                return
+            url = resp.url.split("?")[0]
+            if not re.search(r"submit|apply|application|graphql|form", url, re.I):
+                return
+            body = (resp.text() or "")[:240].replace(chr(10), " ")
+            replies.append(f"{resp.status} {url[-60:]} {body}".strip())
+        except Exception:  # noqa: BLE001 - a response that cannot be read adds nothing
+            pass
+
+    try:
+        page.on("response", on_response)
+    except Exception:  # noqa: BLE001
+        pass
+    return replies
+
+
 def _press_submit(page):
     button = _find_submit(page)
     if not button.count():
@@ -1420,6 +1447,7 @@ def _press_submit(page):
         page.wait_for_load_state("networkidle", timeout=10000)  # a resume upload still in flight makes the site ignore the click
     except Exception:  # noqa: BLE001 - a page that never goes quiet is still clicked
         pass
+    replies = _watch_submit_replies(page)
     try:
         button.click(timeout=8000)
     except Exception as e:  # noqa: BLE001
@@ -1435,6 +1463,8 @@ def _press_submit(page):
         reason = blocker_on_page(page)
         if reason:
             return "blocked", reason
+        if any(SPAM_REPLY.search(r) for r in replies):  # the site's own answer to the click says the bot score failed
+            return "blocked", "robot check: the site flagged the submission as spam"
         if waited >= 4000:
             messages = _validation_messages(page)
             if messages:
@@ -1442,7 +1472,8 @@ def _press_submit(page):
     empty = _unanswered_required(page)
     if empty:
         return "invalid", "the site did not take it; required questions still empty: " + "; ".join(empty[:5])
-    return "unknown", "no confirmation page appeared within %d seconds" % (SUBMIT_WAIT_MS // 1000)
+    seen = "; ".join(replies[:3])
+    return "unknown", "no confirmation page appeared within %d seconds" % (SUBMIT_WAIT_MS // 1000) + (f" (the site replied: {seen})" if seen else "")
 
 
 def assist(page, url, answers, wait_seconds=1200, auto_submit=False, on_blocked=None, code_getter=None):
