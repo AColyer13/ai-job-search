@@ -237,7 +237,7 @@ DISCOVER_JS = r"""
     if (!q) return;
     const req = /\*\s*$/.test(q) || !!grp.querySelector('input[required], [aria-required=true]') || grp.getAttribute('aria-required') === 'true';
     const sels = opts.map((o, k) => { const id = 'rg' + gi + '_' + k; o.setAttribute('data-apply-idx', id); return '[data-apply-idx="' + id + '"]'; });
-    out.push({ kind: 'radio', label: q, name: '', dom_id: '', required: req, options: opts.map((o) => clean(o.innerText)), selectors: sels, multi: false, accept: '' });
+    out.push({ kind: 'radio', label: q, name: '', dom_id: '', required: req, options: opts.map((o) => { const lb = o.closest('label'); return clean(o.innerText) || clean(lb && lb.innerText) || clean(o.getAttribute('aria-label')); }), selectors: sels, multi: false, accept: '' });
   });
   const title = clean((document.querySelector('h1') || {}).innerText);
   return { title, fields: out };
@@ -1296,9 +1296,10 @@ def _fill_one(page, f, value):
             raise FormError(f"no option matches {value!r} (choices: {f.options[:6]})")
         choice = page.locator(f.selectors[f.options.index(pick)]).first
         tag = choice.evaluate("e => e.tagName")
-        if tag != "INPUT" and choice.locator("label").count():  # Workable's role=radio div only reacts to a click on its label
+        label = choice.locator("label").first if choice.locator("label").count() else choice.locator("xpath=ancestor::label[1]")
+        if tag != "INPUT" and label.count():  # Workable's role=radio div only reacts to a click on its label
             choice.scroll_into_view_if_needed(timeout=5000)
-            choice.locator("label").first.click(force=True, timeout=5000)
+            label.click(force=True, timeout=5000)
         elif tag != "INPUT":  # Ashby's Yes / No buttons
             choice.scroll_into_view_if_needed(timeout=5000)
             choice.evaluate("e => e.click()")  # a sticky logo can sit over the button and swallow a real click

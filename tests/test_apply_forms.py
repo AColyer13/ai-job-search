@@ -1275,3 +1275,17 @@ def test_posting_pay_reads_a_short_first_figure():
     import apply_answers as aa
     assert aa.posting_pay("Pay: $90-100,000 per annum plus bonus") == "$90-100,000"
     assert af._number_in("$90-100,000") == "90000"
+
+
+def test_workable_radio_whose_text_sits_beside_the_role_radio_div(page):
+    html = ('<html><body><form><fieldset role="radiogroup" aria-labelledby="q"><span id="q">Are there any accommodations we can provide? *</span>'
+            '<label><div role="radio" aria-checked="false"><input type="radio" required aria-hidden="true" name="a" onchange="this.parentElement.setAttribute(\'aria-checked\',\'true\')"></div><span>Yes</span></label>'
+            '<label><div role="radio" aria-checked="false"><input type="radio" required aria-hidden="true" name="a" onchange="this.parentElement.setAttribute(\'aria-checked\',\'true\')"></div><span>No</span></label>'
+            '</fieldset><button type="submit">Submit application</button></form></body></html>')
+    serve_page(page, "https://apply.workable.com/x/j/2/apply/", html)
+    page.goto("https://apply.workable.com/x/j/2/apply/")
+    form = af.read_form(page, "workable", "https://apply.workable.com/x/j/2/apply/")
+    group = next(f for f in form.fields if f.kind == "radio")
+    assert group.options == ["Yes", "No"]
+    assert not af.fill(page, form, {group.key: "No"})
+    assert page.locator("[role=radio]").nth(1).get_attribute("aria-checked") == "true"
