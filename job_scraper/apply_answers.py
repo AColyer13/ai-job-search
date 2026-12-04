@@ -59,8 +59,28 @@ DEFAULT_PROFILE = {
     "citizenship": "",  # recorded in daily/apply_profile.json: US Citizen
     "birth_country": "",  # recorded in daily/apply_profile.json: United States
     "start_date": "Immediately",  # Adam, 2026-10-29: Mercor is a contract, nothing holds him
-    "resume_pdf": r"C:\Users\adamc\OneDrive\Resumes\Adam_Colyer_Resume_2026-10.pdf",
+    "resume_pdf": r"C:\Users\adamc\OneDrive\Resumes\Adam_Colyer_Resume_2026-12.pdf",
+    # Sales-led layout of the same facts (documents/cv/resume_sales.md). Used only while this file exists.
+    "resume_pdf_sales": r"C:\Users\adamc\OneDrive\Resumes\Adam_Colyer_Resume_Sales_2026-12.pdf",
 }
+
+# Roles where the buyer-facing years are the main qualification. Implementation, onboarding and forward-deployed
+# engineers build for a living, so they keep the engineering resume.
+SALES_RESUME_RE = re.compile(
+    r"\b(?:sales engineer\w*|solutions? (?:engineer|consultant|architect)\w*|technical sales|pre[-\s]?sales|presales|"
+    r"technical account (?:manager|executive)|customer engineer|account executive|"
+    r"sales (?:representative|consultant|development|specialist)|business development)\b", re.I)
+
+
+def resume_for(job, profile):
+    """The resume PDF to upload for this job: the sales-led one for sales and pre-sales titles, else the main one.
+
+    Both files state the same facts in a different order. A sales PDF that is not on disk is never chosen.
+    """
+    sales = str((profile or {}).get("resume_pdf_sales") or "").strip()
+    if sales and SALES_RESUME_RE.search((job or {}).get("title") or "") and Path(sales).exists():
+        return sales
+    return (profile or {}).get("resume_pdf")
 
 # (pattern on the normalized label, profile key). First match wins.
 RULES = (
@@ -93,9 +113,13 @@ RULES = (
 EEO = re.compile(r"\b(gender|race|ethnic\w*|hispanic|latin[oa]|veteran|disabilit\w*|sexual orientation|transgender|lgbt\w*|protected)\b", re.I)
 DECLINE = re.compile(r"decline|prefer not|do(n't| not) wish|not to (say|answer|disclose|identify|specify)|choose not|rather not|not (wish|want) to", re.I)
 WILLING = re.compile(r"\brelocat|\b(work|working|be|come|commute)\b.{0,25}\b(on ?-?site|in[- ]office|in[- ]person|hybrid)\b|\b(on ?-?site|in[- ]office|hybrid)\b.{0,25}\b(work|role|position|basis|schedule)\b", re.I)
+# "Can you work in the location and workplace type (remote, hybrid, or onsite) listed in the job posting?" is the same
+# standing yes: he will relocate and work on-site or hybrid. A model once picked "No, I cannot work this way" here.
+AS_POSTED = re.compile(r"\b(can|able to|willing to)\b.{0,12}\bwork\b.{0,30}\b(location|workplace type|work arrangement|work model)\b"
+                       r".{0,70}\b(listed|posted|described|stated)\b", re.I)
 UNWILLING = re.compile(r"\b(not|n't|unable|unwilling|except|unless|prefer|which|what|where|how many)\b", re.I)
 SALARY = re.compile(r"salary|compensation|pay (expect|range|requirement)|(expected|desired|target) (pay|base|rate)|rate expectation", re.I)
-RANGE = re.compile(r"\$\s?\d{2,3}(?:,\d{3})+(?:\s?(?:-|\u2013|\u2014|to)\s?\$?\s?\d{2,3}(?:,\d{3})+)?", re.I)
+RANGE = re.compile(r"\$\s?\d{2,3}\s?(?:-|–|—|to)\s?\$?\s?\d{2,3},\d{3}|\$\s?\d{2,3}(?:,\d{3})+(?:\s?(?:-|\u2013|\u2014|to)\s?\$?\s?\d{2,3}(?:,\d{3})+)?", re.I)
 CONSENT = re.compile(r"privacy|terms|agree|acknowledg|consent|policy|certify|accurate", re.I)
 OPTIONAL_CONSENT = re.compile(r"future (job )?(opportunit|roles|positions)|marketing|newsletter|contact me about", re.I)
 ESSAY = re.compile(r"\bwhy\b|describe|tell us|tell me|explain|interest|motivat|what (makes|excites|draws|attracts)|how (would|do|does) (you|your)|"
@@ -123,6 +147,8 @@ def load_bank(path=None):
 
 def save_to_bank(key, label, answer, bank=None, path=None):
     """Remember an answer Adam gave, unless it changes with the job."""
+    if draft_problem(answer):
+        return False
     reusable_experience = re.search(r"^describe your experience (with|using|in)\b", label or "", re.I) and not re.search(r"this role|our company|salary|compensation", label or "", re.I)
     if NEVER_SAVE.search(label or "") and not reusable_experience:
         return False
@@ -321,6 +347,11 @@ def _standing_fact(field, job=None):
         no = _no_choice(field)
         return (no, "profile") if no else None  # he does not hold one and is not eligible to obtain one
     if re.search(r"reasonable adjustments|reasonable accommodation", label, re.I):
+        no = _no_choice(field)
+        return (no, "profile") if no else None
+    if re.search(r"accommodations? (we|that we) (can|could)|accommodations?.{0,40}(interview|hiring|application) process", label, re.I):
+        if field.kind in ("text", "textarea") and not field.options:
+            return "None needed, thank you.", "profile"
         no = _no_choice(field)
         return (no, "profile") if no else None
     if re.search(r"have you been referred|were you referred by\b", label, re.I) and not re.search(r"\b(if you|their name|who referred)\b", label, re.I):
@@ -534,7 +565,9 @@ def standing_answer(field, job=None):
         male = next(o for o in options if normalize_label(o) == "male")
         return male, "profile"  # Male and Female only: he/him
     if re.search(r"\bveteran\b", label, re.I) or re.search(r"\bdisabilit", label, re.I):
-        no = next((o for o in options if re.search(r"\bno\b|not a (protected )?veteran|do not have|don't have|i am not", o, re.I)), None)
+        # "I IDENTIFY AS A VETERAN, JUST NOT A PROTECTED VETERAN" says he is a veteran: never the "no" choice
+        plain = [o for o in options if not re.search(r"identify as (a|one)\b|\bjust not\b", o, re.I)]
+        no = next((o for o in plain if re.search(r"\bno\b|not a (protected )?veteran|do not have|don't have|i am not", o, re.I)), None)
         if no:
             return no, "profile"  # not a veteran, no disability
     if EEO.search(label) or re.search(r"\bpronouns?\b", label, re.I):
@@ -730,6 +763,12 @@ def standing_answer(field, job=None):
         yes = _yes_choice(field)
         if yes:
             return yes, "profile"  # he will take a role that requires these states
+    if AS_POSTED.search(label) and not re.search(r"\b(unable|unwilling|cannot|can't|not)\b", label.split("?")[0], re.I):
+        yeses = [o for o in options if re.match(r"yes\b", o, re.I) and not re.search(r"\b(not|do not|don't)\b", o, re.I)]
+        if yeses:  # "willing to relocate" is true for every posting; "can work this way now" only for some
+            return next((o for o in yeses if re.search(r"relocat", o, re.I)), yeses[0]), "profile"
+        if not options and field.kind in ("text", "textarea"):
+            return "Yes", "profile"
     if WILLING.search(label) and not UNWILLING.search(label):
         if options:
             return ("Yes", "profile") if any(normalize_label(o) == "yes" for o in options) else None
@@ -885,6 +924,8 @@ def log_answer(label, answer, source, job=None, path=None):
     """Append one question and answer to the running log. `source` is who wrote it: Adam, AI draft, Adam edited."""
     if not (label or "").strip() or not str(answer or "").strip():
         return False
+    if not str(source or "").startswith("Adam") and draft_problem(answer):
+        return False  # a model's note to a reviewer is not an answer, and later drafts would copy it
     path = Path(path or LOG_PATH)
     try:
         entries = json.loads(path.read_text(encoding="utf-8"))
@@ -918,7 +959,11 @@ TRUTH_RULES = """Rules you must follow:
 - Plain, specific, first person. No filler like "passionate", "thrilled", "leverage" or "I am excited to".
 - No em dash, semicolon, "not X, it's Y", or "I hope this helps".
 - If a fact is not in the resume, leave that fact out. Do not invent it, and do not reply NEEDS_ADAM when the
-  rest of the answer can still be written from the resume."""
+  rest of the answer can still be written from the resume.
+- Answer the question that was asked, in the first sentence. If the resume has no example of what it asks about,
+  say so in one sentence and give the closest real example. Do not add sentences about unrelated projects.
+- Nobody reviews this before it is submitted. Do not write a plan, create a file, ask a question back or offer
+  choices. Your reply is typed into the form exactly as written."""
 
 
 def draft_prompt(question, job, kind="answer", facts=None, history=None):
@@ -940,7 +985,7 @@ def draft_prompt(question, job, kind="answer", facts=None, history=None):
     letter_rule = (f"\nStart from Adam's own cover letter in <base_cover_letter>. Keep his voice and facts. Change the opening "
                    f"and the last paragraph so they fit this role, and add at most one sentence tying his experience to the posting."
                    f"\n<base_cover_letter>\n{base}\n</base_cover_letter>\n" if kind == "cover letter" and base else "")
-    return f"""You are drafting text for Adam Colyer's job application. A person will read your draft and approve it before anything is sent.
+    return f"""You are drafting text for Adam Colyer's job application. It is submitted as you write it.
 
 {TRUTH_RULES}
 
@@ -970,9 +1015,27 @@ Question to answer: {question}
 """
 
 
+# A reply written to a reviewer instead of to the employer: a link to a plan file, markdown links, questions back.
+NOT_AN_ANSWER = re.compile(
+    r"file:///|\]\(\s*\S+\)|\b(?:implementation plan|plan(?:ning)? artifact)\b|\bopen questions?\b"
+    r"|\bplease (?:review|confirm)\b|\blet me know (?:if|your|what|which|how|whether)\b|\bwould you like me\b"
+    r"|\bbefore i (?:output|generate|write|finalize)\b", re.I)
+
+
+def draft_problem(text):
+    """Why `text` cannot be submitted as an answer, or None. Catches a model talking to a reviewer who is not there."""
+    m = NOT_AN_ANSWER.search(str(text or ""))
+    return f"it is a note to a reviewer ('{m.group(0).strip()[:40]}')" if m else None
+
+
 def clean_draft(text):
     text = (text or "").strip().strip('"').strip()
     return re.sub(r"^```\w*\n|\n```$", "", text).strip()
+
+
+# What a coding-agent CLI says about its own work when it ignores "write only the answer" (seen: a Gemini/Antigravity plan note).
+_AGENT_NOTES = re.compile(r"file:///|implementation_plan|\bI have (?:created|written|saved|updated)\b.*\b(?:for your review|file)\b"
+                          r"|\[[\w.-]+\.md\]|\bartifact\b.*\bbrain\b", re.I)
 
 
 def draft(question, job, run, kind="answer"):
@@ -986,8 +1049,13 @@ def draft(question, job, run, kind="answer"):
     if not result.ok:
         return None, "no AI provider answered (" + "; ".join(f"{n}: {w}" for n, w in result.attempts)[:200] + ")"
     text = humanize_answer(clean_draft(result.text))
+    if text and _AGENT_NOTES.search(text):
+        return None, "the provider answered with its own working notes, not an answer"
     if not text or text.upper().startswith("NEEDS_ADAM"):
         return None, "needs facts only Adam has"
+    problem = draft_problem(text)
+    if problem:
+        return None, "draft was not an answer: " + problem
     problems = claim_linter.check(text, resume_text() + "\n" + _facts())
     if problems:
         return None, "draft made claims the profile does not support: " + "; ".join(problems)[:300]

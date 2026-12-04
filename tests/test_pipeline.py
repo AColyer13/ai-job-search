@@ -223,7 +223,7 @@ def test_extract_salary(desc, expected):
     ("Rogers, AR", None, "us-reloc"),
     ("Plymouth, MA", None, "us-reloc"),
     # "kiln" (MS_OK) must not match as a substring of an unrelated word.
-    ("Kilnworks, TX", None, "us-reloc"),
+    ("Kilnworks, TX", None, "pref-reloc"),
     # The real MN/MS cities still need to keep resolving correctly.
     ("Victoria, MN", None, "mn"),
     ("Long Beach, MS", None, "ms"),

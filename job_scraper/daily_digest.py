@@ -930,11 +930,20 @@ GAP_WORDS = re.compile(r"unresolved required questions|incomplete application fo
                        r"which the agent cannot fill|could not read the form|chrome could not finish|something broke|resume pdf is missing|"
                        r"declined a required checkbox|form changed after|could not fill a required|submit stopped|could not open chrome|lost track of the chrome|"
                        r"chrome window was closed|no confirmation within|stopped waiting|agent stopped while submitting|site did not accept|site stopped it|"
-                       r"needs a human step|only you can give", re.I)
+                       r"needs a human step|only you can give|workday did not accept|could not open the page", re.I)
 CLOSED_WORDS = re.compile(r"(posting|job|position|role|page)[^.]{0,30}(closed|gone|no longer|filled|expired|not found)|closed or gone|"
-                          r"no longer (available|open|accepting|exists)|\bgpa\b|move on from the job|\bskipped\b|404", re.I)
+                          r"no longer (available|open|accepting|exists)|\bgpa\b|move on from the job|\bskipped\b|404|role requires living", re.I)
 BLOCKED_WORDS = re.compile(r"robot|captcha|cloudflare|\bbot\b|log ?in|sign[- ]in|account|verification code|email code|security code|assessment|video|"
                            r"human step|refused the click|blocked|too many", re.I)
+
+
+STOP_RULE_WORDS = re.compile(r"no confirmation page, and no confirmation email, after a second attempt", re.I)
+
+
+def is_stop_rule(reason):
+    """A reason that is one of the documented stops (CLAUDE.md: no confirmation page and no email after a second try).
+    It stays Not applied with its reason and is not a gap in the rules, so it is not written to the errors log."""
+    return bool(STOP_RULE_WORDS.search(reason or ""))
 
 
 def not_applied_kind(reason):

@@ -340,7 +340,7 @@ def test_a_click_the_site_will_not_take_is_a_robot_check_not_a_crash(page):
     page.set_content('<form><button type="submit">Submit application</button></form>'
                      '<div style="position:fixed;inset:0;background:#fff;z-index:9">overlay</div>')
     status, detail = af.submit(page)
-    assert status == "blocked" and "robot check" in detail
+    assert status == "blocked" and "robot check" in detail, (status, detail)
 
 
 def test_the_reCAPTCHA_image_challenge_counts_as_a_blocker_only_while_it_shows(page):
@@ -1031,3 +1031,261 @@ def test_a_state_menu_whose_placeholder_is_glued_to_the_label_is_minnesota(page)
     assert apply_answers.resolve(field, PROFILE, {})[1] == "Minnesota"
     assert af.fill(page, form, {field.key: "Minnesota"}) == {}
     assert page.locator("#st").input_value() == "Minnesota"
+
+
+FILTERED_COUNTRY = """<div><input id="c" role="combobox" aria-controls="lb" aria-expanded="false" autocomplete="off">
+<ul id="lb" role="listbox"></ul><span id="shown">Select...</span></div>
+<script>
+const names = ["Brazil", "Canada", "USA", "Netherlands", "United Kingdom"];
+const box = document.getElementById("c"), lb = document.getElementById("lb");
+function draw() {
+  lb.innerHTML = "";
+  names.filter(n => n.toLowerCase().includes(box.value.toLowerCase())).forEach(n => {
+    const li = document.createElement("li"); li.setAttribute("role", "option"); li.textContent = n;
+    li.onclick = () => { document.getElementById("shown").textContent = n; lb.innerHTML = ""; };
+    lb.appendChild(li);
+  });
+}
+box.addEventListener("input", draw); box.addEventListener("focus", draw); box.addEventListener("click", draw);
+</script>"""
+
+
+def test_a_country_dropdown_that_lists_usa_is_typed_with_its_own_wording(page):
+    """Brex asks "What country are you based in?" and lists "USA". Typing "United States" emptied the list."""
+    page.set_content(FILTERED_COUNTRY)
+    field = af.Field(kind="combobox", label="What country are you based in?", key="what country are you based in",
+                     required=True, options=["Brazil", "Canada", "USA", "Netherlands", "United Kingdom"],
+                     selectors=["#c"])
+    af._fill_one(page, field, "United States")
+    assert page.locator("#shown").inner_text() == "USA"
+
+
+WORKDAY_SIGNUP = """<form onsubmit="event.preventDefault(); this.dataset.sent='yes'">
+  <input type="text" id="input-4" data-automation-id="email">
+  <input type="password" id="input-5" data-automation-id="password">
+  <input type="password" id="input-6" data-automation-id="verifyPassword">
+  <input type="text" name="website" data-automation-id="beecatcher" style="opacity:0">
+  <button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button></form>"""
+
+
+def test_a_workday_signup_email_box_without_type_email_is_filled(page):
+    """Nelnet's Workday sign-up draws email as type=text with only data-automation-id. The agent found no email box and stopped."""
+    page.set_content(WORKDAY_SIGNUP)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "correct horse"}
+    assert af.create_account(page, profile) == "opened"
+    assert page.input_value("[data-automation-id=email]") == profile["email"]
+    assert page.input_value("[data-automation-id=password]") == "correct horse"
+    assert page.input_value("[data-automation-id=verifyPassword]") == "correct horse"
+    assert page.input_value("[data-automation-id=beecatcher]") == ""
+    assert page.locator("form").get_attribute("data-sent") == "yes"
+
+
+WORKDAY_SIGNUP_THEN_SIGNIN = """<header><button data-automation-id="utilityButtonSignIn">Sign In</button></header>
+<form id="f"><input type="text" data-automation-id="email"><input type="password" data-automation-id="password">
+  <input type="password" data-automation-id="verifyPassword">
+  <button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button></form>
+<script>
+document.getElementById('f').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var d = document.createElement('div');
+  d.innerHTML = '<h2>Sign In</h2><input type="text" data-automation-id="email"><input type="password" data-automation-id="password">' +
+                '<div role="button" data-automation-id="signInSubmitButton">Sign In</div>';
+  document.getElementById('f').replaceWith(d);
+  d.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', function () {
+    document.body.innerHTML = '<p>Candidate Home</p>';
+  });
+});
+</script>"""
+
+
+def test_a_workday_signin_page_after_signup_opens_the_email_link_or_signs_in(page):
+    """Nelnet showed plain Sign In after Create Account (no 'check your email' text), so the activation link was never opened."""
+    page.set_content(WORKDAY_SIGNUP_THEN_SIGNIN)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "Correct-horse1!"}
+    asked = []
+    assert af.create_account(page, profile, link_getter=lambda since: asked.append(since) or ("", "")) == "opened"
+    assert asked, "the verification mail was looked for"
+    assert "Candidate Home" in page.inner_text("body")  # signed in with the header's Sign In left alone
+
+
+WORKDAY_SIGNUP_WITH_SIGNIN_LINK = """<div id="v"><h2>Create Account</h2>
+<input type="text" data-automation-id="email"><input type="password" data-automation-id="password">
+<input type="password" data-automation-id="verifyPassword">
+<button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button>
+<a data-automation-id="signInLink" href="#">Already have an account? Sign In</a></div>
+<script>
+document.querySelector('[data-automation-id=signInLink]').addEventListener('click', function (e) {
+  e.preventDefault();
+  document.getElementById('v').innerHTML = '<h2>Sign In</h2><input type="text" data-automation-id="email">' +
+    '<input type="password" data-automation-id="password"><div role="button" data-automation-id="signInSubmitButton">Sign In</div>';
+  document.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', function () {
+    document.body.innerHTML = '<p>Candidate Home</p>';
+  });
+});
+</script>"""
+
+
+def test_an_account_made_on_an_earlier_try_is_signed_in_to_without_waiting_for_a_verification_mail(page):
+    """Nelnet run 2: the agent made the account again and waited on Gmail for a link that never came (it hung)."""
+    page.set_content(WORKDAY_SIGNUP_WITH_SIGNIN_LINK)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "Correct-horse1!"}
+    asked = []
+    result = af.create_account(page, profile, link_getter=lambda since: asked.append(since) or ("", ""), existing=True)
+    assert result == "opened"
+    assert not asked, "no mail was waited for"
+    assert "Candidate Home" in page.inner_text("body")
+
+
+WORKDAY_NO_ACCOUNT_YET = """<div id="v"><h2>Sign In</h2><input type="text" data-automation-id="email">
+<input type="password" data-automation-id="password"><div id="err"></div>
+<button data-automation-id="signInSubmitButton">Sign In</button>
+<button data-automation-id="createAccountLink">Create Account</button></div>
+<script>
+const v = document.getElementById('v');
+v.addEventListener('click', e => {
+  const id = e.target.getAttribute('data-automation-id');
+  if (id == 'signInSubmitButton') document.getElementById('err').innerText = 'You may have entered the wrong email address or password.';
+  if (id == 'createAccountLink') {
+    v.innerHTML = '<h2>Create Account</h2><input type="text" data-automation-id="email"><input type="password" data-automation-id="password">' +
+      '<input type="password" data-automation-id="verifyPassword"><label><input type="checkbox" id="agree"> I agree to create a Candidate Home account</label>' +
+      '<button data-automation-id="createAccountSubmitButton">Create Account</button>';
+  }
+  if (id == 'createAccountSubmitButton') {
+    if (!document.getElementById('agree').checked) return;
+    document.body.innerHTML = '<p>Autofill with Resume</p>';
+  }
+});
+</script>"""
+
+
+def test_a_kept_password_that_is_not_an_account_falls_back_to_signing_up(page):
+    """GAF: the password was stored by an earlier try that stopped at the wall, so Sign In said wrong password."""
+    page.set_content(WORKDAY_NO_ACCOUNT_YET)
+    profile = {**apply_answers.DEFAULT_PROFILE, "account_password": "Correct-horse1!"}
+    result = af.create_account(page, profile, link_getter=lambda since: ("", ""), existing=True)
+    assert result == "opened"
+    assert "Autofill with Resume" in page.inner_text("body")  # the terms box was ticked and the account made
+
+
+WORKDAY_EMAIL_BUTTON = """<div id="v"><button data-automation-id="GoogleSignInButton">Sign in with Google</button>
+<button data-automation-id="SignInWithEmailButton" onclick="document.getElementById('f').style.display='block'; this.style.display='none'">Sign in with email</button>
+<form id="f" style="display:none" onsubmit="event.preventDefault()"><input data-automation-id="email" type="text" aria-label="Email Address">
+<input type="password" aria-label="Password"><button data-automation-id="signInSubmitButton" type="submit">Sign In</button></form></div>"""
+
+
+def test_a_workday_sign_in_with_email_button_is_pressed_before_the_boxes_are_filled(page):
+    page.set_content(WORKDAY_EMAIL_BUTTON)
+    assert af._reveal_email_login(page) is True
+    assert page.locator("input[type=password]:visible").count() == 1
+    assert af._reveal_email_login(page) is False  # nothing left to press
+
+
+def test_a_workday_create_account_checkbox_is_ticked_even_when_its_wording_is_not_in_the_label(page):
+    page.set_content('<div><input id="c" type="checkbox" data-automation-id="createAccountCheckbox"><span></span></div><p>I declare</p>')
+    af._agree_to_terms(page)
+    assert page.is_checked("#c")
+
+
+def test_a_job_board_page_with_only_a_sign_in_apply_button_is_logged_as_login_required(page):
+    board = '<html><body><h1>Software Engineer I</h1><a href="/login">Sign in</a><button>Apply</button></body></html>'
+    serve_page(page, "https://www.linkedin.com/jobs/view/x-1", board)
+    with pytest.raises(af.FormError, match=r"no application form found on the page \(account or login required"):
+        af.discover(page, "https://www.linkedin.com/jobs/view/x-1")
+
+
+def test_a_captcha_frame_on_a_page_with_no_form_is_logged_as_a_robot_check(page):
+    html = '<html><body><h1>Easy apply</h1></body></html>'
+    serve_page(page, "https://careers.example.org/jobs/9", html)
+    page.route("https://geo.captcha-delivery.com/**", lambda r: r.fulfill(status=200, content_type="text/html", body="<html></html>"))
+    page.goto("https://careers.example.org/jobs/9")
+    page.evaluate("""() => { const f = document.createElement('iframe'); f.src = 'https://geo.captcha-delivery.com/captcha/'; document.body.appendChild(f); }""")
+    page.wait_for_timeout(1500)
+    with pytest.raises(af.FormError, match="robot check"):
+        af.read_form(page, "", "https://careers.example.org/jobs/9")
+
+
+
+def _posting_form(page, reply_status, reply_body):
+    html = ('<html><body><form id="f"><label for="e">Email *</label><input id="e" name="e" required value="a@b.co">'
+            '<button type="submit">Submit Application</button></form>'
+            '<script>document.getElementById("f").addEventListener("submit", e => { e.preventDefault();'
+            ' fetch("/api/application/submit", {method: "POST", body: "x"}); });</script></body></html>')
+    serve_page(page, "https://jobs.example.org/x/application", html)
+    page.route("https://jobs.example.org/api/application/submit",
+               lambda r: r.fulfill(status=reply_status, content_type="application/json", body=reply_body))
+    page.goto("https://jobs.example.org/x/application")
+
+
+def test_a_spam_reply_to_the_submit_click_is_a_robot_check(page, monkeypatch):
+    monkeypatch.setattr(af, "SUBMIT_WAIT_MS", 4000)
+    _posting_form(page, 200, '{"errors":["Application flagged as spam"]}')
+    status, detail = af._press_submit(page)
+    assert status == "blocked" and "robot check" in detail, (status, detail)
+
+
+def test_an_unexplained_submit_keeps_what_the_site_replied(page, monkeypatch):
+    monkeypatch.setattr(af, "SUBMIT_WAIT_MS", 2500)
+    _posting_form(page, 200, '{"ok":"queued"}')
+    status, detail = af._press_submit(page)
+    assert status == "unknown" and "the site replied: 200" in detail and "queued" in detail, (status, detail)
+
+
+WORKABLE_HTML = (
+    '<html><body><form id="f"><label for="s">Salary Expectations *</label>'
+    '<input id="s" name="CA_1" type="text" required aria-required="true">'
+    '<script>document.getElementById("s").addEventListener("input", e => { if (/[^0-9]/.test(e.target.value)) e.target.value = ""; });</script>'
+    '<fieldset role="radiogroup" aria-labelledby="q1"><span id="q1">Do you have unrestricted right to work in the US? *</span>'
+    '<div role="radio" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')"><label><input type="radio" required aria-hidden="true" name="q1"><span>YES</span></label></div>'
+    '<div role="radio" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')"><label><input type="radio" required aria-hidden="true" name="q1"><span>NO</span></label></div>'
+    '</fieldset><button type="submit">Submit application</button></form></body></html>'
+)
+
+
+def test_workable_radiogroup_is_read_and_answered(page):
+    serve_page(page, "https://apply.workable.com/x/j/1/apply/", WORKABLE_HTML)
+    page.goto("https://apply.workable.com/x/j/1/apply/")
+    form = af.read_form(page, "workable", "https://apply.workable.com/x/j/1/apply/")
+    groups = [f for f in form.fields if f.kind == "radio"]
+    assert len(groups) == 1 and groups[0].required and "right to work" in groups[0].label
+    assert groups[0].options == ["YES", "NO"]
+    errors = af.fill(page, form, {groups[0].key: "Yes"})
+    assert not errors
+    assert page.locator('[role=radio]').first.get_attribute("aria-checked") == "true"
+
+
+def test_a_numeric_only_box_takes_the_low_end_of_the_posting_range(page):
+    serve_page(page, "https://apply.workable.com/x/j/1/apply/", WORKABLE_HTML)
+    page.goto("https://apply.workable.com/x/j/1/apply/")
+    form = af.read_form(page, "workable", "https://apply.workable.com/x/j/1/apply/")
+    box = next(f for f in form.fields if f.kind == "text")
+    assert not af.fill(page, form, {box.key: "$90-100,000"})
+    assert page.locator("#s").input_value() == "90000"
+    errors = af.fill(page, form, {box.key: "Open / negotiable"})
+    assert errors and "only a number" in list(errors.values())[0]
+
+
+def test_unanswered_required_sees_workable_fields(page):
+    serve_page(page, "https://apply.workable.com/x/j/1/apply/", WORKABLE_HTML)
+    page.goto("https://apply.workable.com/x/j/1/apply/")
+    empty = af._unanswered_required(page)
+    assert any("Salary" in t for t in empty) and any("right to work" in t for t in empty), empty
+
+
+def test_posting_pay_reads_a_short_first_figure():
+    import apply_answers as aa
+    assert aa.posting_pay("Pay: $90-100,000 per annum plus bonus") == "$90-100,000"
+    assert af._number_in("$90-100,000") == "90000"
+
+
+def test_workable_radio_whose_text_sits_beside_the_role_radio_div(page):
+    html = ('<html><body><form><fieldset role="radiogroup" aria-labelledby="q"><span id="q">Are there any accommodations we can provide? *</span>'
+            '<label><div role="radio" aria-checked="false"><input type="radio" required aria-hidden="true" name="a" onchange="this.parentElement.setAttribute(\'aria-checked\',\'true\')"></div><span>Yes</span></label>'
+            '<label><div role="radio" aria-checked="false"><input type="radio" required aria-hidden="true" name="a" onchange="this.parentElement.setAttribute(\'aria-checked\',\'true\')"></div><span>No</span></label>'
+            '</fieldset><button type="submit">Submit application</button></form></body></html>')
+    serve_page(page, "https://apply.workable.com/x/j/2/apply/", html)
+    page.goto("https://apply.workable.com/x/j/2/apply/")
+    form = af.read_form(page, "workable", "https://apply.workable.com/x/j/2/apply/")
+    group = next(f for f in form.fields if f.kind == "radio")
+    assert group.options == ["Yes", "No"]
+    assert not af.fill(page, form, {group.key: "No"})
+    assert page.locator("[role=radio]").nth(1).get_attribute("aria-checked") == "true"

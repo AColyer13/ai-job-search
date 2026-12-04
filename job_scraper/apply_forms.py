@@ -224,6 +224,21 @@ DISCOVER_JS = r"""
     out.push({ kind: 'radio', label: q, name: '', dom_id: '', required: markedRequired(box) || /\*\s*$/.test(q),
                options: btns.map((b) => clean(b.innerText)), selectors: sels, multi: false, accept: '' });
   });
+  // Workable draws YES / NO as a role=radiogroup of role=radio divs around an aria-hidden input.
+  scope.querySelectorAll('[role=radiogroup]').forEach((grp, gi) => {
+    const opts = Array.from(grp.querySelectorAll('[role=radio]')).filter(visible);
+    if (opts.length < 2 || grp.querySelector('input[data-apply-idx]')) return;
+    let q = '';
+    const ids = (grp.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    for (const id of ids) { const n = document.getElementById(id); if (n && clean(n.innerText)) { q = clean(n.innerText); break; } }
+    if (!q) q = clean(grp.getAttribute('aria-label') || '');
+    if (!q) { const lg = grp.closest('fieldset') && grp.closest('fieldset').querySelector('legend'); if (lg) q = clean(lg.innerText); }
+    if (!q) { const box = grp.parentElement; const lab = box && box.querySelector('label, legend, [data-ui*=label i]'); if (lab && !lab.querySelector('input')) q = clean(lab.innerText); }
+    if (!q) return;
+    const req = /\*\s*$/.test(q) || !!grp.querySelector('input[required], [aria-required=true]') || grp.getAttribute('aria-required') === 'true';
+    const sels = opts.map((o, k) => { const id = 'rg' + gi + '_' + k; o.setAttribute('data-apply-idx', id); return '[data-apply-idx="' + id + '"]'; });
+    out.push({ kind: 'radio', label: q, name: '', dom_id: '', required: req, options: opts.map((o) => { const lb = o.closest('label'); return clean(o.innerText) || clean(lb && lb.innerText) || clean(o.getAttribute('aria-label')); }), selectors: sels, multi: false, accept: '' });
+  });
   const title = clean((document.querySelector('h1') || {}).innerText);
   return { title, fields: out };
 }
@@ -320,6 +335,10 @@ def _click_named(page, pattern, roles=("link", "button")):
     return False
 
 
+# Workday draws its email box as type=text with only data-automation-id="email"; a hidden "beecatcher" trap input sits beside it.
+EMAIL_INPUT = ("input[type=email], input[name*=email i], input[autocomplete=email], "
+               "input[data-automation-id=email], input[aria-label*=email i]")
+
 EMAIL_LINK_PAGE = re.compile(
     r"check your email|verification link|verify your email|sent you an email|activate your account|email (has been|was) sent",
     re.I,
@@ -335,12 +354,23 @@ def _agree_to_terms(page):
             if box.is_checked():
                 continue
             label = box.get_attribute("aria-label") or ""
+            if box.get_attribute("data-automation-id") == "createAccountCheckbox":
+                label += " agree"  # Workday's own sign-up box: its wording sits in a sibling the label lookup does not reach
             try:
-                label += " " + (box.evaluate("el => ((el.closest('label') || el.parentElement).innerText || '')") or "")
+                label += " " + (box.evaluate(
+                    "el => ((el.closest('label') || (el.id && document.querySelector('label[for=\"' + el.id + '\"]')) || el.parentElement.parentElement || el.parentElement).innerText || '')") or "")
             except Exception:  # noqa: BLE001
                 pass
             if re.search(r"agree|terms|privacy|consent", label, re.I):
-                box.check(timeout=2000)
+                try:
+                    box.check(timeout=2000, force=True)  # Workday draws its own box over the input, so a plain check is blocked
+                except Exception:  # noqa: BLE001
+                    try:
+                        ticked = box.is_checked()  # the first click may have worked and only the check of it failed: never click it off again
+                    except Exception:  # noqa: BLE001
+                        ticked = False
+                    if not ticked:
+                        box.evaluate("el => el.click()")
     except Exception:  # noqa: BLE001
         return
 
@@ -353,7 +383,7 @@ def _sign_in(page, profile):
     email = (profile or {}).get("email") or ""
     password = (profile or {}).get("account_password") or ""
     try:
-        emails = page.locator("input[type=email], input[name*=email i]")
+        emails = page.locator(EMAIL_INPUT)
         passwords = page.locator("input[type=password]")
         if emails.count() and passwords.count() and email and password:
             emails.first.fill(email, timeout=4000)
@@ -362,15 +392,61 @@ def _sign_in(page, profile):
         return "stuck"
     if _robotish(page):
         return "captcha"
-    _click_named(page, re.compile(r"^\s*(sign in|log in)\s*$", re.I), ("button",))
-    page.wait_for_timeout(600)
+    try:  # Workday: its own submit button, because the header also has a "Sign In" button
+        page.locator("[data-automation-id=signInSubmitButton]").first.click(timeout=3000, force=True)
+    except Exception:  # noqa: BLE001
+        _click_named(page, re.compile(r"^\s*(sign in|log in)\s*$", re.I), ("button",))
+    page.wait_for_timeout(1500)
+    for _ in range(24):  # up to 12 s for the login to finish: the password box goes away when it does
+        try:
+            if not page.locator("input[type=password]:visible").count():
+                break
+        except Exception:  # noqa: BLE001
+            break
+        page.wait_for_timeout(500)
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:  # noqa: BLE001
+        pass
     return "captcha" if _robotish(page) else "opened"
+
+
+def _settle(page, before="", seconds=6):
+    """Wait out a page that is reloading after a click (Workday blanks, then draws Sign In 2-3 seconds later).
+
+    Returns once the page text differs from `before` and a form or a "check your email" message is showing, or after `seconds`.
+    """
+    page.wait_for_timeout(600)
+    for _ in range(int(seconds * 2)):
+        text = _body_text(page) or ""
+        try:
+            drawn = page.locator("input:visible, textarea:visible").count() > 0
+        except Exception:  # noqa: BLE001
+            drawn = False
+        if text != before and (drawn or EMAIL_LINK_PAGE.search(text)):
+            return
+        page.wait_for_timeout(500)
+
+
+def _is_sign_in_page(page):
+    """A Sign In form (one password box, no create-account button): where Workday lands after signup until the email link is opened."""
+    try:
+        return (page.locator("input[type=password]").count() == 1
+                and not page.locator("[data-automation-id=createAccountSubmitButton]").count()
+                and bool(re.search(r"\bsign in\b", _body_text(page), re.I)))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _open_email_link(page, profile, link_getter):
     """Workday emails a link instead of a code. Open that link, then sign in if the page asks."""
-    url, _note = link_getter(time.time() - 30)
+    url, _note = link_getter(time.time() - 600)  # a link from an earlier try on this account still works
     if not url:
+        # No email: the account may already be verified, so try signing in once before giving up.
+        if _is_sign_in_page(page):
+            _sign_in(page, profile)
+            if not _is_sign_in_page(page):
+                return "captcha" if _robotish(page) else "opened"
         return "unverified"
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
@@ -384,15 +460,95 @@ def _open_email_link(page, profile, link_getter):
     return _sign_in(page, profile)
 
 
-def create_account(page, profile, code_getter=None, link_getter=None):
+def _recover_by_reset(page, profile, link_getter):
+    """Sign-up on some tenants (Palo Alto, HPE) answers "created" for an email that already has an account and sends no
+    verification mail, so the kept password may not be that account's. Workday's own Forgot Password sends a reset link
+    (from the tenant's own mail domain); open it, set the kept password, and sign in. Returns True when signed in."""
+    try:
+        started = time.time()
+        _reveal_email_login(page)
+        page.locator("[data-automation-id=forgotPasswordLink]").first.click(force=True, timeout=5000)
+        page.wait_for_timeout(2000)
+        page.locator("[data-automation-id=email]").first.fill((profile or {}).get("email") or "", timeout=4000)
+        page.get_by_text("Reset Password").last.click(force=True, timeout=5000)
+        page.wait_for_timeout(2500)
+        url, _note = link_getter(started - 30)
+        if not url or "reset" not in url.lower():
+            return False
+        page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+        page.wait_for_timeout(4000)
+        boxes = page.locator("input[type=password]:visible")
+        if not boxes.count():
+            return False
+        for i in range(boxes.count()):
+            boxes.nth(i).fill(profile["account_password"], timeout=4000)
+        if not _click_named(page, re.compile(r"reset|submit|save|update|continue", re.I), ("button",)):
+            page.locator("[data-automation-id=click_filter]").last.click(force=True, timeout=4000)
+        page.wait_for_timeout(4000)
+        _reveal_email_login(page)
+        return _sign_in_to_existing(page, profile)
+    except Exception:  # noqa: BLE001 - recovery is a last try: the caller reports the unverified account
+        return False
+
+
+def _reveal_email_login(page):
+    """Newer Workday sign-in pages offer Apple, Google and a "Sign in with email" button; the email and password boxes come after it."""
+    try:
+        button = page.locator("[data-automation-id=SignInWithEmailButton]:visible")
+        if button.count():
+            button.first.click(timeout=4000, force=True)
+            page.wait_for_timeout(2000)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _sign_in_to_existing(page, profile):
+    """An account was made on an earlier try: open the Sign In view and sign in. True when the password box went away."""
+    try:
+        _reveal_email_login(page)
+        link = page.locator("[data-automation-id=signInLink]")
+        if link.count():
+            link.first.click(timeout=4000, force=True)
+            page.wait_for_timeout(1500)
+        if page.locator("input[type=password]:visible").count() != 1 or page.locator("[data-automation-id=createAccountSubmitButton]:visible").count():
+            return False
+        _sign_in(page, profile)
+        page.wait_for_timeout(1500)
+        # the page falling back to its "Sign in with email" choices is a refused sign-in, not a signed-in page
+        return not page.locator("input[type=password]:visible, [data-automation-id=SignInWithEmailButton]:visible, [data-automation-id=signInSubmitButton]:visible").count()
+    except Exception:  # noqa: BLE001 - fall back to making the account
+        return False
+
+
+def _show_create_account(page):
+    """Workday's Sign In view has a Create Account link; click it so the sign-up form is the one filled."""
+    try:
+        link = page.locator("[data-automation-id=createAccountLink]")
+        if link.count():
+            link.first.click(timeout=4000, force=True)
+            page.wait_for_timeout(1500)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def create_account(page, profile, code_getter=None, link_getter=None, existing=False):
     """Open Create account (or apply as a guest) and submit it with Adam's email.
 
+    `existing` means an account was made on an earlier try, so signing in comes first.
     Returns 'opened' when the next page can be read, 'captcha' when a robot check is in the way,
     'unverified' when a verification email did not arrive, or 'stuck' when there is no signup form to fill.
     This never solves a CAPTCHA. A Workday verification link is opened from Adam's own mailbox.
     """
     if _robotish(page):
         return "captcha"
+    _reveal_email_login(page)
+    if existing:
+        if _sign_in_to_existing(page, profile):
+            return "captcha" if _robotish(page) else "opened"
+        _reveal_email_login(page)
+        _show_create_account(page)  # the kept password was never an account here (an earlier try stopped at the wall): make it now
     if _click_named(page, re.compile(r"apply without|continue as guest|without an account|apply as guest", re.I), ("link", "button")):
         return "captcha" if _robotish(page) else "opened"
     # A link only. The submit button is clicked after the fields are filled.
@@ -404,7 +560,7 @@ def create_account(page, profile, code_getter=None, link_getter=None):
     if not email or not password:
         return "stuck"
     try:
-        emails = page.locator("input[type=email], input[name*=email i]")
+        emails = page.locator(EMAIL_INPUT)
         passwords = page.locator("input[type=password]")
         if not emails.count() or not passwords.count():
             return "stuck"
@@ -422,12 +578,13 @@ def create_account(page, profile, code_getter=None, link_getter=None):
         return "stuck"
     if _robotish(page):
         return "captcha"
+    before = _body_text(page) or ""
     if not _click_named(page, re.compile(r"create account|sign up|register|continue", re.I), ("button",)):
         try:
             page.locator("button[type=submit], input[type=submit]").first.click(timeout=4000)
         except Exception:  # noqa: BLE001
             return "stuck"
-    page.wait_for_timeout(600)
+    _settle(page, before)
     if _robotish(page):
         return "captcha"
     if code_getter and blocker_on_page(page) == "email verification code":
@@ -435,9 +592,28 @@ def create_account(page, profile, code_getter=None, link_getter=None):
         if code and enter_code(page, code):
             _click_named(page, re.compile(r"submit|continue|verify", re.I))
         return "opened"
-    if link_getter and EMAIL_LINK_PAGE.search(_body_text(page) or ""):
+    try:  # some Workday tenants (Palo Alto) send no mail: signup lands back on the sign-in choices, so sign in with what was just made
+        if page.locator("[data-automation-id=SignInWithEmailButton]:visible").count():
+            if _sign_in_to_existing(page, profile) or (link_getter and _recover_by_reset(page, profile, link_getter)):
+                return "captcha" if _robotish(page) else "opened"
+    except Exception:  # noqa: BLE001
+        pass
+    if link_getter and (EMAIL_LINK_PAGE.search(_body_text(page) or "") or _is_sign_in_page(page)):
         return _open_email_link(page, profile, link_getter)
+    try:  # the sign-up form still on screen after 10 s: nothing was created, so the next page was never reached
+        for _ in range(20 if existing else 0):
+            if not page.locator("[data-automation-id=createAccountSubmitButton]:visible").count():
+                break
+            page.wait_for_timeout(500)
+        else:
+            if existing:
+                return "stuck"
+    except Exception:  # noqa: BLE001
+        pass
     return "opened"
+
+
+CAPTCHA_FRAME = re.compile(r"hcaptcha\.com/captcha|captcha-delivery\.com|challenges\.cloudflare\.com|recaptcha/api2/bframe", re.I)
 
 
 def blocker_on_page(page):
@@ -448,6 +624,13 @@ def blocker_on_page(page):
                 return reason
         except Exception:  # noqa: BLE001 - a selector problem is not a blocker
             continue
+    try:
+        # A challenge can sit in a frame inside a frame (iCIMS holds the form in one and hCaptcha in another) or be
+        # DataDome's page (SmartRecruiters). Those jobs ended as "no application form found"; they are robot checks.
+        if any(CAPTCHA_FRAME.search(fr.url or "") for fr in page.frames):
+            return "CAPTCHA"
+    except Exception:  # noqa: BLE001
+        pass
     text = _scan_text(page)
     for pattern, reason in BLOCKER_TEXT:
         if re.search(pattern, text, re.I):
@@ -713,6 +896,9 @@ def _apply_urls(html, page_url):
     return unique(primary), unique(hosted)
 
 
+SIGNIN_CONTROL = re.compile(r"sign-?in|log-?in|join-?now", re.I)
+
+
 def _split_controls(page):
     leaving, clicks = [], []
     try:
@@ -727,7 +913,10 @@ def _split_controls(page):
                 continue
             text = re.sub(r"\s+", " ", el.inner_text(timeout=1000) or "").strip().strip(" .>•")
             href = el.get_attribute("href") or ""
+            tracking = (el.get_attribute("data-tracking-control-name") or "") + " " + (el.get_attribute("data-modal") or "")
         except Exception:  # noqa: BLE001
+            continue
+        if SIGNIN_CONTROL.search(tracking):  # LinkedIn's public Apply button only opens its sign-in wall
             continue
         if not text or SKIP_APPLY_TEXT.search(text) or len(text) > 80:
             continue
@@ -745,6 +934,26 @@ def _split_controls(page):
     return leaving, clicks
 
 
+COOKIE_DECLINE = re.compile(
+    r"^(decline|reject|deny|refuse)( all| optional| non-?essential)?( cookies)?$|^(only )?(necessary|essential)( cookies)?( only)?$",
+    re.I,
+)
+
+
+def dismiss_cookie_banner(page):
+    """Decline optional cookies. Workable and others draw a backdrop that swallows every click until it is answered.
+    Only a decline or necessary-only button is pressed, never Accept. True when one was pressed."""
+    try:
+        button = page.get_by_role("button", name=COOKIE_DECLINE).first
+        if not button.count() or not button.is_visible():
+            return False
+        button.click(timeout=3000)
+        page.wait_for_timeout(500)
+        return True
+    except Exception:  # noqa: BLE001 - a banner that will not close is no worse than before
+        return False
+
+
 def _goto_url(page, url):
     page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
     try:
@@ -752,11 +961,24 @@ def _goto_url(page, url):
     except Exception:  # noqa: BLE001
         pass
     page.wait_for_timeout(2000)
+    dismiss_cookie_banner(page)
     return True
+
+
+NOT_A_PAGE = re.compile(r"\.(md|txt|json|xml|rss|pdf)(\?|#|$)", re.I)  # Workable links a markdown copy of the posting "for ChatGPT or Claude"
+LOCALE_SEGMENT = re.compile(r"^/[a-z]{2}(?:-[A-Za-z0-9]{2,4})?(?=/)")
+
+
+def _locale_variant(url, here):
+    """The same posting in another language (Rippling lists /de-DE/, /en-AU/ ... as alternates). Opening it is a detour."""
+    a, b = urllib.parse.urlparse(url), urllib.parse.urlparse(here)
+    strip = lambda path: LOCALE_SEGMENT.sub("", path, count=1).rstrip("/")  # noqa: E731
+    return a.netloc == b.netloc and a.path != b.path and strip(a.path) == strip(b.path)
 
 
 def _open_next_application(page, seen):
     """One step toward the form: the page's apply address, then a visible Apply control, then a hosted job link."""
+    dismiss_cookie_banner(page)
     primary, hosted = _apply_urls(_page_html(page), page.url)
     for url in primary:
         if url in seen:
@@ -772,19 +994,23 @@ def _open_next_application(page, seen):
             continue
         seen.add(url)
         return _follow_apply(page, el)
+    hosted = [u for u in hosted if not _locale_variant(u, page.url) and not NOT_A_PAGE.search(u)]
     for url in hosted:
         if url in seen:
             continue
         seen.add(url)
         return _goto_url(page, url)
-    if not hosted and _follow_hosted_apply(page, seen):
+    if not hosted and not clicks and _follow_hosted_apply(page, seen):  # a visible Apply control comes first: the page's own footer links are not the form
         return True
     for text, el in clicks:
         key = "click:" + text[:80]
         if key in seen:
             continue
         seen.add(key)
-        return _click_for_form(page, el)
+        try:
+            return _click_for_form(page, el)
+        except Exception:  # noqa: BLE001 - a control that cannot be clicked (covered, or a login prompt) is skipped, not fatal
+            continue
     return False
 
 
@@ -876,6 +1102,10 @@ def read_form(page, ats, target):
             f.options = _combobox_options(page, f)
     if not [f for f in form.fields if f.kind != "file" or f.required]:
         walled = blocker_on_page(page)
+        if walled == "CAPTCHA":
+            raise FormError("a robot check (a captcha frame) blocked the page; the agent does not get around robot checks")
+        if not walled and re.search(r"(^|\.)(linkedin|indeed)\.com", urllib.parse.urlparse(page.url).netloc or "", re.I):
+            walled = "account or login required: the Apply button on this job board needs the board's own sign-in"
         raise FormError("no application form found on the page" + (f" ({walled})" if walled else ""))
     form.blocker = blocker_on_page(page)
     if not ats and not form.blocker and not any(f.kind == "file" for f in form.fields):
@@ -916,14 +1146,80 @@ def _visible_options(page, field_selector):
     return page.locator(scope)
 
 
+NOT_A_YEAR_OPTION = re.compile(r"^(other|n/?a|not applicable|already graduated|graduated|none of the above)$", re.I)
+
+
+def _is_past_year(value):
+    text = str(value).strip()
+    from datetime import date
+    return bool(re.fullmatch(r"(19|20)\d\d", text)) and int(text) <= date.today().year
+
+
+def _other_graduation_option(page, box, selector):
+    try:
+        box.press("Control+a")
+        box.press("Backspace")
+        page.wait_for_timeout(500)
+        options = _visible_options(page, selector)
+        texts = [t.strip() for t in options.all_inner_texts()]
+        pick = next((t for t in texts if NOT_A_YEAR_OPTION.match(t)), None)
+        if pick is None:
+            return False
+        options.nth(texts.index(pick)).click(timeout=4000)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _sentence_option_index(texts):
+    """The sentence-style choice that says Adam is authorized and needs no sponsorship, else None."""
+    for i, t in enumerate(texts):
+        low = t.lower()
+        negated = bool(re.search(r"\b(does not|do not|not|no)\b.{0,12}\b(require|need)", low))
+        needs = bool(re.search(r"\b(requires?|needs?)\b", low)) and not negated
+        if not needs and "present employer only" not in low and re.search(r"authorized to work|eligible to work|not require|no sponsorship", low):
+            return i
+    return None
+
+
+def _pick_sentence_option(page, box, selector):
+    try:
+        box.press("Control+a")
+        box.press("Backspace")
+        page.wait_for_timeout(500)
+        options = _visible_options(page, selector)
+        texts = [t.strip() for t in options.all_inner_texts()]
+        i = _sentence_option_index(texts)
+        if i is None:
+            return False
+        options.nth(i).click(timeout=4000)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _fill_combobox(page, f, value):
     box = page.locator(f.selectors[0]).first
     box.click(timeout=4000)
-    page.keyboard.type(str(value)[:40], delay=25)
+    # Type the form's own wording when the list read earlier knows it. Brex lists "USA", so typing
+    # "United States" filtered the list to nothing and the dropdown stayed on "Select...".
+    typed_value = best_option(f.options, value) or value
+    page.keyboard.type(str(typed_value)[:40], delay=25)
     page.wait_for_timeout(700)
     options = _visible_options(page, f.selectors[0])
     texts = [t.strip() for t in options.all_inner_texts()]
-    pick = best_option(texts, value) or (texts[0] if texts and f.key.startswith(("location", "current location", "home location", "your location")) else None)
+    pick = best_option(texts, typed_value) or best_option(texts, value) or (texts[0] if texts and f.key.startswith(("location", "current location", "home location", "your location")) else None)
+    if pick is None and _is_past_year(value) and "graduat" in f.key:
+        # "Expected graduation year" lists only future years plus "Other" (SeatGeek: 2027-2030, Other). Adam finished in 2019,
+        # so the true answer is the list's "Other", never a made-up future year. Typing the year emptied the list: clear it.
+        other = _other_graduation_option(page, box, f.selectors[0])
+        if other:
+            return
+    if pick is None and not texts and ((str(value).strip().lower() == "yes" and re.search(r"authoriz|eligib|right to work", f.key)) or (str(value).strip().lower() == "no" and re.search(r"sponsor", f.key))):
+        # SMX lists "Candidate is authorized to work in the United States for any employer." and never says Yes,
+        # so typing "Yes" emptied the list. Clear the box and choose the sentence that means the answer.
+        if _pick_sentence_option(page, box, f.selectors[0]):
+            return
     if pick is None:
         page.keyboard.press("Enter")
         try:
@@ -959,6 +1255,18 @@ def _fill_date(page, sel, value):
     raise FormError(f"could not set the date {text}")
 
 
+def _number_in(text):
+    """The low end of a pay figure as digits: '$90-100,000' -> '90000', '$120,000 - $150,000' -> '120000'."""
+    nums = [n.replace(",", "") for n in re.findall(r"\d[\d,]*", text or "")]
+    nums = [n for n in nums if n]
+    if not nums:
+        return ""
+    low = int(nums[0])
+    if low < 1000 and len(nums) > 1 and int(nums[-1]) >= 1000:
+        low *= 1000
+    return str(low)
+
+
 def _fill_one(page, f, value):
     sel = f.selectors[0]
     if f.kind == "file":
@@ -966,7 +1274,15 @@ def _fill_one(page, f, value):
     elif f.kind == "date":
         _fill_date(page, sel, value)
     elif f.kind in ("text", "email", "tel", "url", "number", "textarea", "password"):
-        page.locator(sel).first.fill(str(value), timeout=5000)
+        box = page.locator(sel).first
+        box.fill(str(value), timeout=5000)
+        if f.kind in ("text", "number") and str(value).strip() and not (box.input_value(timeout=2000) or "").strip():
+            digits = _number_in(str(value))  # a numeric-only box (Workable's pay field) drops words
+            if not digits:
+                raise FormError(f"the box accepts only a number and {str(value)[:40]!r} has none")
+            box.fill(digits, timeout=5000)
+            if not (box.input_value(timeout=2000) or "").strip():
+                raise FormError(f"the box rejected {digits!r}")
     elif f.kind == "select":
         pick = best_option([o for o in f.options if not re.match(r"^(select|choose)\b", o, re.I)], value)
         if pick is None:
@@ -979,7 +1295,12 @@ def _fill_one(page, f, value):
         if pick is None:
             raise FormError(f"no option matches {value!r} (choices: {f.options[:6]})")
         choice = page.locator(f.selectors[f.options.index(pick)]).first
-        if choice.evaluate("e => e.tagName") == "BUTTON":  # Ashby's Yes / No buttons
+        tag = choice.evaluate("e => e.tagName")
+        label = choice.locator("label").first if choice.locator("label").count() else choice.locator("xpath=ancestor::label[1]")
+        if tag != "INPUT" and label.count():  # Workable's role=radio div only reacts to a click on its label
+            choice.scroll_into_view_if_needed(timeout=5000)
+            label.click(force=True, timeout=5000)
+        elif tag != "INPUT":  # Ashby's Yes / No buttons
             choice.scroll_into_view_if_needed(timeout=5000)
             choice.evaluate("e => e.click()")  # a sticky logo can sit over the button and swallow a real click
         else:
@@ -1117,6 +1438,25 @@ UNANSWERED_JS = r"""
     const text = (lab.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!filled && text && !out.includes(text)) out.push(text);
   });
+  // Native required inputs and role=radiogroup groups (Workable) that are still empty.
+  const say = (el) => {
+    const id = el.getAttribute('aria-labelledby');
+    const n = id && document.getElementById(id.split(/\s+/)[0]);
+    const t = (n && n.innerText) || el.getAttribute('aria-label') || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name || '';
+    return t.replace(/\s+/g, ' ').trim().slice(0, 80);
+  };
+  document.querySelectorAll('input[required]:not([type=radio]):not([type=checkbox]):not([type=hidden]):not([type=file]), textarea[required], select[required]').forEach((i) => {
+    if (!i.offsetParent || (i.value || '').trim()) return;
+    const t = say(i);
+    if (t && !out.includes(t)) out.push(t);
+  });
+  document.querySelectorAll('[role=radiogroup]').forEach((g) => {
+    const opts = Array.from(g.querySelectorAll('[role=radio]'));
+    if (!opts.length || !g.querySelector('input[required], [aria-required=true]') && g.getAttribute('aria-required') !== 'true') return;
+    if (opts.some((o) => o.getAttribute('aria-checked') === 'true' || (o.querySelector('input') || {}).checked)) return;
+    const t = say(g);
+    if (t && !out.includes(t)) out.push(t);
+  });
   return out;
 }
 """
@@ -1130,6 +1470,33 @@ def _unanswered_required(page):
         return []
 
 
+SPAM_REPLY = re.compile(r"spam|recaptcha|captcha|bot detected|suspicious activity|unusual activity", re.I)
+
+
+def _watch_submit_replies(page):
+    """Collect what the site answers to the Submit click (the POST responses), so a click that shows nothing on the page
+    still leaves a reason in the log. The list fills while the click is being waited on; bodies are cut short."""
+    replies = []
+
+    def on_response(resp):
+        try:
+            if resp.request.method != "POST":
+                return
+            url = resp.url.split("?")[0]
+            if not re.search(r"submit|apply|application|graphql|form", url, re.I):
+                return
+            body = (resp.text() or "")[:240].replace(chr(10), " ")
+            replies.append(f"{resp.status} {url[-60:]} {body}".strip())
+        except Exception:  # noqa: BLE001 - a response that cannot be read adds nothing
+            pass
+
+    try:
+        page.on("response", on_response)
+    except Exception:  # noqa: BLE001
+        pass
+    return replies
+
+
 def _press_submit(page):
     button = _find_submit(page)
     if not button.count():
@@ -1139,6 +1506,7 @@ def _press_submit(page):
         page.wait_for_load_state("networkidle", timeout=10000)  # a resume upload still in flight makes the site ignore the click
     except Exception:  # noqa: BLE001 - a page that never goes quiet is still clicked
         pass
+    replies = _watch_submit_replies(page)
     try:
         button.click(timeout=8000)
     except Exception as e:  # noqa: BLE001
@@ -1154,6 +1522,8 @@ def _press_submit(page):
         reason = blocker_on_page(page)
         if reason:
             return "blocked", reason
+        if any(SPAM_REPLY.search(r) for r in replies):  # the site's own answer to the click says the bot score failed
+            return "blocked", "robot check: the site flagged the submission as spam"
         if waited >= 4000:
             messages = _validation_messages(page)
             if messages:
@@ -1161,7 +1531,8 @@ def _press_submit(page):
     empty = _unanswered_required(page)
     if empty:
         return "invalid", "the site did not take it; required questions still empty: " + "; ".join(empty[:5])
-    return "unknown", "no confirmation page appeared within %d seconds" % (SUBMIT_WAIT_MS // 1000)
+    seen = "; ".join(replies[:3])
+    return "unknown", "no confirmation page appeared within %d seconds" % (SUBMIT_WAIT_MS // 1000) + (f" (the site replied: {seen})" if seen else "")
 
 
 def assist(page, url, answers, wait_seconds=1200, auto_submit=False, on_blocked=None, code_getter=None):

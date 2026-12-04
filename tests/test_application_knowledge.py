@@ -61,6 +61,10 @@ def test_references_id_record_schedule_and_travel():
     assert aa.resolve(field('Are you willing to work overtime, nights, and weekends?'), aa.DEFAULT_PROFILE, {})[:2] == ('fill', 'Yes')
     veteran = field('Veteran Status', 'select', ['I am a veteran', 'I am not a protected veteran', 'I prefer not to say'])
     assert aa.resolve(veteran, aa.DEFAULT_PROFILE, {})[1] == 'I am not a protected veteran'
+    workday_veteran = field('Please identify your veteran status.', 'select', [
+        'I IDENTIFY AS ONE OR MORE OF THE CLASSIFICATIONS OF PROTECTED VETERANS LISTED ABOVE',
+        'I IDENTIFY AS A VETERAN, JUST NOT A PROTECTED VETERAN', 'I AM NOT A VETERAN', 'I DO NOT WISH TO SELF-IDENTIFY'])
+    assert aa.resolve(workday_veteran, aa.DEFAULT_PROFILE, {})[1] == 'I AM NOT A VETERAN'  # never the "just not a protected veteran" choice
     bands = field('What percentage of travel are you comfortable with?', 'select', ['10%', '25%', '50%', '75%'])
     assert aa.resolve(bands, aa.DEFAULT_PROFILE, {}, job={'description': 'No travel mentioned.'})[1] == '50%'
     posted = field('Travel requirement', 'select', ['Up to 25%', 'Up to 50%', 'Up to 75%'])
@@ -139,3 +143,9 @@ def test_user_experience_answer_can_be_remembered_but_job_motivation_cannot(tmp_
 
 def test_reader_defect_is_not_a_candidate_question():
     assert question_kind(field('section_123_question_4')) == 'form_reader_gap'
+
+
+def test_interview_accommodation_question_gets_a_standing_answer():
+    label = 'Are there any accommodations we can provide to make your interview process more comfortable?'
+    assert aa.resolve(field(label, 'textarea', []), aa.DEFAULT_PROFILE, {})[:2] == ('fill', 'None needed, thank you.')
+    assert aa.resolve(field(label), aa.DEFAULT_PROFILE, {})[:2] == ('fill', 'No')

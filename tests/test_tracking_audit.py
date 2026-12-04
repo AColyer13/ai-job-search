@@ -65,3 +65,14 @@ def test_a_closed_window_handoff_says_to_verify_by_email():
 def test_a_confirmed_log_entry_resolves_an_old_uncertain_handoff():
     handed = job(status="handed_off", reason="No confirmation within 20 minutes")
     assert tracking_audit.audit(entry(), handed, ROW, now=0) == []
+
+
+def test_a_sent_job_logged_under_another_link_is_not_missing():
+    # Samsara, 2026-11-07: the agent sent it through the Greenhouse form, the log holds the board's link.
+    logged = entry(url="https://www.themuse.com/jobs/acme/engineer-4275f4", company="Acme Inc.")
+    assert tracking_audit.audit(logged, job(), ROW, now=0) == []
+
+
+def test_another_role_at_the_same_employer_does_not_cover_a_missing_job():
+    problems = tracking_audit.audit(entry(url="https://example.com/other", title="Sales Engineer"), job(), ROW, now=0)
+    assert any(p.startswith("SENT BUT NOT LOGGED") for p in problems)

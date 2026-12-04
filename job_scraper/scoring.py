@@ -88,9 +88,28 @@ SOFTWARE_QA_RE = re.compile(r"\b(software|engineer|tester|testing|test|automatio
 QA_RE = re.compile(r"\b(qa|sdet|quality assurance|software tester)\b", re.I)
 ENTRY_TITLE_RE = re.compile(
     r"\b(junior|jr\.?|entry[- ]level|(?<!senior )(?<!sr )(?<!sr\. )(?<!experienced )associate|trainee|new grad|early career|graduate|"
-    r"apprentice|(?:engineer|developer)\s+(?:i|1))\b",
+    r"apprentice|apprenticeship|rotational|(?:new |recent )?college grad(?:uate)?|recent grad(?:uate)?|"
+    r"(?:leadership|development|rotational|graduate|associate) program(?:me)?|(?:engineer|developer)\s+(?:i|1))\b",
     re.I,
 )
+# Early-career program seats at large employers ("Technology Leadership Program - Application Development",
+# "Software Engineering Apprenticeship", "IT Rotational Program"). They name a field, not a job title, so the
+# engineering pattern misses them. Six of the seven applications that reached an interview by Nov 2026 were
+# entry-level, graduate or program seats like these.
+_PROGRAM_RE = re.compile(
+    r"\b(?:(?:leadership|development|rotational|graduate|associate|early[- ]career|emerging talent) program(?:me)?|"
+    r"rotational|apprenticeship|apprentice)\b",
+    re.I,
+)
+_PROGRAM_FIELD_RE = re.compile(
+    r"(?i:\b(?:technology|software|engineering|engineer|developer|application development|digital|ai)\b)|\bIT\b"
+)
+
+
+def tech_program(title):
+    """True for an early-career technology program title ("Technology Leadership Program")."""
+    t = title or ""
+    return bool(_PROGRAM_RE.search(t) and _PROGRAM_FIELD_RE.search(t))
 # "Engineer I" is a level number, not a word. It marks entry level unless the title also says senior, staff,
 # principal or lead ("Senior Solutions Engineer I" is a senior seat, first band).
 _LEVEL_ONE_RE = re.compile(r"\b(?:engineer|developer)\s+(?:i|1)\b", re.I)
@@ -266,6 +285,26 @@ FOREIGN_TITLE_RE = re.compile(
     r"mandarin|cantonese|bilingual|multilingual|india)\b",
     re.I,
 )
+# A country in the title is where the hire has to live, even when the card's location field says United States
+# ("Junior Software Engineer – 100% Remote within Poland" was listed and tried, Nov 2026). A title that also
+# names the United States ("Remote, US or Canada") is open to him. Georgia and New Mexico are states.
+FOREIGN_COUNTRY_TITLE_RE = re.compile(
+    r"\b(poland|canada|australia|new zealand|singapore|philippines|brazil|(?<!new )mexico|ireland|netherlands|"
+    r"spain|portugal|france|italy|israel|united kingdom|england|scotland|romania|ukraine|bulgaria|serbia|"
+    r"hungary|czechia|czech republic|estonia|latvia|lithuania|greece|croatia|sweden|norway|denmark|finland|"
+    r"switzerland|austria|belgium|turkey|argentina|colombia|chile|peru|costa rica|vietnam|pakistan|"
+    r"bangladesh|sri lanka|indonesia|malaysia|thailand|china|taiwan|hong kong|south africa|nigeria|kenya|"
+    r"egypt|uae|united arab emirates|saudi arabia)\b",
+    re.I,
+)
+_US_TITLE_RE = re.compile(r"(?i:\b(?:united states|usa|north america|americas)\b)|\bU\.?S\.?(?![\w.])")
+
+
+def title_names_another_country(title):
+    t = title or ""
+    return bool(FOREIGN_COUNTRY_TITLE_RE.search(t)) and not _US_TITLE_RE.search(t)
+
+
 _FOREIGN_LOCATION_RE = re.compile(
     r"\b(emea|apac|latam|europe|united kingdom|uk|germany|france|india|canada|australia|singapore|"
     r"philippines|poland|brazil|mexico|ireland|netherlands|spain|israel|japan)\b",
@@ -397,7 +436,7 @@ def role_family(title):
         return "bridge"
     if LANE_RE.search(t):
         return "lane"
-    if ENGINEERING_RE.search(t):
+    if ENGINEERING_RE.search(t) or tech_program(t):
         return "engineering"
     return "other"
 
@@ -1243,7 +1282,7 @@ def score(job):
     if OFFSHORE_COMPANY_RE.search(company) or MILL_COMPANY_RE.search(company):
         blockers.append(f"{company} looks like an offshore firm, a resume mill, or a shell posting as an employer.")
         return result(_LOW)
-    if FOREIGN_TITLE_RE.search(title):
+    if FOREIGN_TITLE_RE.search(title) or title_names_another_country(title):
         blockers.append("The title is for another region or needs a language you do not speak.")
         return result(_LOW)
     if foreign_only(job.get("location")):

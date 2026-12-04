@@ -491,6 +491,18 @@ def set_tracker_status(*, company=None, role=None, url=None, to, reply_date=None
     return f"{name}: " + ", ".join(changes)
 
 
+CONFIRMED_BY = ("page", "email")
+
+
+def set_confirmed_by(entry, how):
+    """Record what proved an application went through. An email outranks the page, and a proof is never removed."""
+    if how not in CONFIRMED_BY:
+        return
+    if entry.get("confirmed_by") == "email" and how == "page":
+        return
+    entry["confirmed_by"] = how
+
+
 def _merge_notes(entry, fields):
     for name in ("method", "note", "reason", "resume", "cover_letter"):
         if fields.get(name):
@@ -664,6 +676,8 @@ def main(argv=None):
     add.add_argument("--cover-letter", dest="cover_letter", help="applied only: path of the cover letter that was submitted")
     add.add_argument("--note")
     add.add_argument("--email", action="store_true", help="applied only: a confirmation email in Gmail proves it")
+    add.add_argument("--confirmed-by", dest="confirmed_by", choices=CONFIRMED_BY,
+                     help="applied only: what proved it went through (the site's own confirmation page, or an email)")
     add.add_argument("--no-tracker", action="store_true", help="do not add an applied job to job_search_tracker.csv")
     st = sub.add_parser("status", help="record where an applied job stands now (from an interview, assessment, offer or rejection email)")
     st.add_argument("--company")
@@ -689,8 +703,10 @@ def main(argv=None):
                 fit=args.fit, fit_score=args.score, method=args.method,
                 reason=args.reason, note=args.note, resume=args.resume, cover_letter=args.cover_letter,
             )
-            if args.email and entries[key].get("status") == "applied":
-                entries[key]["email_confirmed"] = True
+            if entries[key].get("status") == "applied":
+                if args.email:
+                    entries[key]["email_confirmed"] = True
+                set_confirmed_by(entries[key], "email" if args.email else args.confirmed_by)
             save_log(entries)
             e = entries[key]
             print(f"{e['title']} | {e['company']}: {message}")
