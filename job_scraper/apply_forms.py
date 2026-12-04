@@ -224,6 +224,21 @@ DISCOVER_JS = r"""
     out.push({ kind: 'radio', label: q, name: '', dom_id: '', required: markedRequired(box) || /\*\s*$/.test(q),
                options: btns.map((b) => clean(b.innerText)), selectors: sels, multi: false, accept: '' });
   });
+  // Workable draws YES / NO as a role=radiogroup of role=radio divs around an aria-hidden input.
+  scope.querySelectorAll('[role=radiogroup]').forEach((grp, gi) => {
+    const opts = Array.from(grp.querySelectorAll('[role=radio]')).filter(visible);
+    if (opts.length < 2 || grp.querySelector('input[data-apply-idx]')) return;
+    let q = '';
+    const ids = (grp.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    for (const id of ids) { const n = document.getElementById(id); if (n && clean(n.innerText)) { q = clean(n.innerText); break; } }
+    if (!q) q = clean(grp.getAttribute('aria-label') || '');
+    if (!q) { const lg = grp.closest('fieldset') && grp.closest('fieldset').querySelector('legend'); if (lg) q = clean(lg.innerText); }
+    if (!q) { const box = grp.parentElement; const lab = box && box.querySelector('label, legend, [data-ui*=label i]'); if (lab && !lab.querySelector('input')) q = clean(lab.innerText); }
+    if (!q) return;
+    const req = /\*\s*$/.test(q) || !!grp.querySelector('input[required], [aria-required=true]') || grp.getAttribute('aria-required') === 'true';
+    const sels = opts.map((o, k) => { const id = 'rg' + gi + '_' + k; o.setAttribute('data-apply-idx', id); return '[data-apply-idx="' + id + '"]'; });
+    out.push({ kind: 'radio', label: q, name: '', dom_id: '', required: req, options: opts.map((o) => clean(o.innerText)), selectors: sels, multi: false, accept: '' });
+  });
   const title = clean((document.querySelector('h1') || {}).innerText);
   return { title, fields: out };
 }
@@ -1240,6 +1255,18 @@ def _fill_date(page, sel, value):
     raise FormError(f"could not set the date {text}")
 
 
+def _number_in(text):
+    """The low end of a pay figure as digits: '$90-100,000' -> '90000', '$120,000 - $150,000' -> '120000'."""
+    nums = [n.replace(",", "") for n in re.findall(r"\d[\d,]*", text or "")]
+    nums = [n for n in nums if n]
+    if not nums:
+        return ""
+    low = int(nums[0])
+    if low < 1000 and len(nums) > 1 and int(nums[-1]) >= 1000:
+        low *= 1000
+    return str(low)
+
+
 def _fill_one(page, f, value):
     sel = f.selectors[0]
     if f.kind == "file":
@@ -1247,7 +1274,15 @@ def _fill_one(page, f, value):
     elif f.kind == "date":
         _fill_date(page, sel, value)
     elif f.kind in ("text", "email", "tel", "url", "number", "textarea", "password"):
-        page.locator(sel).first.fill(str(value), timeout=5000)
+        box = page.locator(sel).first
+        box.fill(str(value), timeout=5000)
+        if f.kind in ("text", "number") and str(value).strip() and not (box.input_value(timeout=2000) or "").strip():
+            digits = _number_in(str(value))  # a numeric-only box (Workable's pay field) drops words
+            if not digits:
+                raise FormError(f"the box accepts only a number and {str(value)[:40]!r} has none")
+            box.fill(digits, timeout=5000)
+            if not (box.input_value(timeout=2000) or "").strip():
+                raise FormError(f"the box rejected {digits!r}")
     elif f.kind == "select":
         pick = best_option([o for o in f.options if not re.match(r"^(select|choose)\b", o, re.I)], value)
         if pick is None:
@@ -1260,7 +1295,7 @@ def _fill_one(page, f, value):
         if pick is None:
             raise FormError(f"no option matches {value!r} (choices: {f.options[:6]})")
         choice = page.locator(f.selectors[f.options.index(pick)]).first
-        if choice.evaluate("e => e.tagName") == "BUTTON":  # Ashby's Yes / No buttons
+        if choice.evaluate("e => e.tagName") != "INPUT":  # Ashby's Yes / No buttons, Workable's role=radio divs
             choice.scroll_into_view_if_needed(timeout=5000)
             choice.evaluate("e => e.click()")  # a sticky logo can sit over the button and swallow a real click
         else:
@@ -1397,6 +1432,25 @@ UNANSWERED_JS = r"""
     });
     const text = (lab.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!filled && text && !out.includes(text)) out.push(text);
+  });
+  // Native required inputs and role=radiogroup groups (Workable) that are still empty.
+  const say = (el) => {
+    const id = el.getAttribute('aria-labelledby');
+    const n = id && document.getElementById(id.split(/\s+/)[0]);
+    const t = (n && n.innerText) || el.getAttribute('aria-label') || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name || '';
+    return t.replace(/\s+/g, ' ').trim().slice(0, 80);
+  };
+  document.querySelectorAll('input[required]:not([type=radio]):not([type=checkbox]):not([type=hidden]):not([type=file]), textarea[required], select[required]').forEach((i) => {
+    if (!i.offsetParent || (i.value || '').trim()) return;
+    const t = say(i);
+    if (t && !out.includes(t)) out.push(t);
+  });
+  document.querySelectorAll('[role=radiogroup]').forEach((g) => {
+    const opts = Array.from(g.querySelectorAll('[role=radio]'));
+    if (!opts.length || !g.querySelector('input[required], [aria-required=true]') && g.getAttribute('aria-required') !== 'true') return;
+    if (opts.some((o) => o.getAttribute('aria-checked') === 'true' || (o.querySelector('input') || {}).checked)) return;
+    const t = say(g);
+    if (t && !out.includes(t)) out.push(t);
   });
   return out;
 }

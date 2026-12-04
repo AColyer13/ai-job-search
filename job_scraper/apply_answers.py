@@ -119,7 +119,7 @@ AS_POSTED = re.compile(r"\b(can|able to|willing to)\b.{0,12}\bwork\b.{0,30}\b(lo
                        r".{0,70}\b(listed|posted|described|stated)\b", re.I)
 UNWILLING = re.compile(r"\b(not|n't|unable|unwilling|except|unless|prefer|which|what|where|how many)\b", re.I)
 SALARY = re.compile(r"salary|compensation|pay (expect|range|requirement)|(expected|desired|target) (pay|base|rate)|rate expectation", re.I)
-RANGE = re.compile(r"\$\s?\d{2,3}(?:,\d{3})+(?:\s?(?:-|\u2013|\u2014|to)\s?\$?\s?\d{2,3}(?:,\d{3})+)?", re.I)
+RANGE = re.compile(r"\$\s?\d{2,3}\s?(?:-|–|—|to)\s?\$?\s?\d{2,3},\d{3}|\$\s?\d{2,3}(?:,\d{3})+(?:\s?(?:-|\u2013|\u2014|to)\s?\$?\s?\d{2,3}(?:,\d{3})+)?", re.I)
 CONSENT = re.compile(r"privacy|terms|agree|acknowledg|consent|policy|certify|accurate", re.I)
 OPTIONAL_CONSENT = re.compile(r"future (job )?(opportunit|roles|positions)|marketing|newsletter|contact me about", re.I)
 ESSAY = re.compile(r"\bwhy\b|describe|tell us|tell me|explain|interest|motivat|what (makes|excites|draws|attracts)|how (would|do|does) (you|your)|"

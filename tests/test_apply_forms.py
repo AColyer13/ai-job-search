@@ -1228,3 +1228,50 @@ def test_an_unexplained_submit_keeps_what_the_site_replied(page, monkeypatch):
     _posting_form(page, 200, '{"ok":"queued"}')
     status, detail = af._press_submit(page)
     assert status == "unknown" and "the site replied: 200" in detail and "queued" in detail, (status, detail)
+
+
+WORKABLE_HTML = (
+    '<html><body><form id="f"><label for="s">Salary Expectations *</label>'
+    '<input id="s" name="CA_1" type="text" required aria-required="true">'
+    '<script>document.getElementById("s").addEventListener("input", e => { if (/[^0-9]/.test(e.target.value)) e.target.value = ""; });</script>'
+    '<fieldset role="radiogroup" aria-labelledby="q1"><span id="q1">Do you have unrestricted right to work in the US? *</span>'
+    '<div role="radio" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')"><label><input type="radio" required aria-hidden="true" name="q1"><span>YES</span></label></div>'
+    '<div role="radio" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')"><label><input type="radio" required aria-hidden="true" name="q1"><span>NO</span></label></div>'
+    '</fieldset><button type="submit">Submit application</button></form></body></html>'
+)
+
+
+def test_workable_radiogroup_is_read_and_answered(page):
+    serve_page(page, "https://apply.workable.com/x/j/1/apply/", WORKABLE_HTML)
+    page.goto("https://apply.workable.com/x/j/1/apply/")
+    form = af.read_form(page, "workable", "https://apply.workable.com/x/j/1/apply/")
+    groups = [f for f in form.fields if f.kind == "radio"]
+    assert len(groups) == 1 and groups[0].required and "right to work" in groups[0].label
+    assert groups[0].options == ["YES", "NO"]
+    errors = af.fill(page, form, {groups[0].key: "Yes"})
+    assert not errors
+    assert page.locator('[role=radio]').first.get_attribute("aria-checked") == "true"
+
+
+def test_a_numeric_only_box_takes_the_low_end_of_the_posting_range(page):
+    serve_page(page, "https://apply.workable.com/x/j/1/apply/", WORKABLE_HTML)
+    page.goto("https://apply.workable.com/x/j/1/apply/")
+    form = af.read_form(page, "workable", "https://apply.workable.com/x/j/1/apply/")
+    box = next(f for f in form.fields if f.kind == "text")
+    assert not af.fill(page, form, {box.key: "$90-100,000"})
+    assert page.locator("#s").input_value() == "90000"
+    errors = af.fill(page, form, {box.key: "Open / negotiable"})
+    assert errors and "only a number" in list(errors.values())[0]
+
+
+def test_unanswered_required_sees_workable_fields(page):
+    serve_page(page, "https://apply.workable.com/x/j/1/apply/", WORKABLE_HTML)
+    page.goto("https://apply.workable.com/x/j/1/apply/")
+    empty = af._unanswered_required(page)
+    assert any("Salary" in t for t in empty) and any("right to work" in t for t in empty), empty
+
+
+def test_posting_pay_reads_a_short_first_figure():
+    import apply_answers as aa
+    assert aa.posting_pay("Pay: $90-100,000 per annum plus bonus") == "$90-100,000"
+    assert af._number_in("$90-100,000") == "90000"
