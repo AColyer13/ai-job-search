@@ -1370,7 +1370,10 @@ Adam's question: {question}
             job["answers"], job["fields"], job["pending"], job["drafts"], job["asked"] = {}, {}, [], {}, None
             reopened += 1
         for job in self.jobs.values():  # an interview-accommodation question now has a standing answer
-            if (job["status"] != "handed_off" or "no answer yet for: are there any accommodations" not in (job.get("reason") or "").lower()
+            reason = (job.get("reason") or "").lower()
+            stuck = ("no answer yet for: are there any accommodations" in reason
+                     or ("workable.com" in (job.get("url") or "") and "required questions still empty" in reason))  # Workable YES/NO needs a click on its label
+            if (job["status"] != "handed_off" or not stuck
                     or self.FIXED_2026_12_03B in job.get("reopened", []) or not auto_apply_ok(job, fits)):
                 continue
             job["reopened"] = list(job.get("reopened", [])) + [self.FIXED_2026_12_03B]

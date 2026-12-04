@@ -1295,7 +1295,11 @@ def _fill_one(page, f, value):
         if pick is None:
             raise FormError(f"no option matches {value!r} (choices: {f.options[:6]})")
         choice = page.locator(f.selectors[f.options.index(pick)]).first
-        if choice.evaluate("e => e.tagName") != "INPUT":  # Ashby's Yes / No buttons, Workable's role=radio divs
+        tag = choice.evaluate("e => e.tagName")
+        if tag != "INPUT" and choice.locator("label").count():  # Workable's role=radio div only reacts to a click on its label
+            choice.scroll_into_view_if_needed(timeout=5000)
+            choice.locator("label").first.click(force=True, timeout=5000)
+        elif tag != "INPUT":  # Ashby's Yes / No buttons
             choice.scroll_into_view_if_needed(timeout=5000)
             choice.evaluate("e => e.click()")  # a sticky logo can sit over the button and swallow a real click
         else:
