@@ -1053,6 +1053,12 @@ def test_a_reason_nothing_classifies_is_written_to_the_errors_log(env):
     assert "Handshake" in _errors(agent)[0]["message"]
 
 
+def test_no_confirmation_after_a_second_attempt_is_a_stop_rule_not_an_error(env):
+    agent, tg, forms, job = make_agent(env, BASIC)
+    agent.handoff(job, "No confirmation page, and no confirmation email, after a second attempt.")
+    assert not agent.errors_path.exists() and job["status"] == "handed_off"
+
+
 def test_a_known_reason_is_not_an_error(env):
     agent, tg, forms, job = make_agent(env, BASIC)
     agent.handoff(job, "This posting is closed or gone", attempted=False)

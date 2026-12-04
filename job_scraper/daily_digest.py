@@ -937,6 +937,15 @@ BLOCKED_WORDS = re.compile(r"robot|captcha|cloudflare|\bbot\b|log ?in|sign[- ]in
                            r"human step|refused the click|blocked|too many", re.I)
 
 
+STOP_RULE_WORDS = re.compile(r"no confirmation page, and no confirmation email, after a second attempt", re.I)
+
+
+def is_stop_rule(reason):
+    """A reason that is one of the documented stops (CLAUDE.md: no confirmation page and no email after a second try).
+    It stays Not applied with its reason and is not a gap in the rules, so it is not written to the errors log."""
+    return bool(STOP_RULE_WORDS.search(reason or ""))
+
+
 def not_applied_kind(reason):
     """Why a job was not applied for: 'blocked' (bot check, login, too many unique questions), 'gap' (the project does not
     handle something a form asked or did yet), 'closed' (nothing to fix: the posting is gone, the GPA rule, skipped),

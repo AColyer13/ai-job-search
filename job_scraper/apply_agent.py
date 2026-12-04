@@ -614,7 +614,7 @@ class Agent:
         """
         self.set_status(job, "handed_off")
         job["reason"] = reason
-        if daily_digest.not_applied_kind(reason) == "other":  # Adam, 2026-10-29: any other reason is noted as an error so the rules get fixed
+        if daily_digest.not_applied_kind(reason) == "other" and not daily_digest.is_stop_rule(reason):  # Adam, 2026-10-29: any other reason is noted as an error so the rules get fixed
             self.note_error("not_applied_other", f"not applied for a reason nothing classifies: {reason}", job)
         self.note_issue("attempted" if attempted else "handoff", job, reason)
         logged = self.log(job, "attempted" if attempted else "recommended", reason=reason)
