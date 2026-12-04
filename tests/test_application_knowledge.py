@@ -143,3 +143,9 @@ def test_user_experience_answer_can_be_remembered_but_job_motivation_cannot(tmp_
 
 def test_reader_defect_is_not_a_candidate_question():
     assert question_kind(field('section_123_question_4')) == 'form_reader_gap'
+
+
+def test_interview_accommodation_question_gets_a_standing_answer():
+    label = 'Are there any accommodations we can provide to make your interview process more comfortable?'
+    assert aa.resolve(field(label, 'textarea', []), aa.DEFAULT_PROFILE, {})[:2] == ('fill', 'None needed, thank you.')
+    assert aa.resolve(field(label), aa.DEFAULT_PROFILE, {})[:2] == ('fill', 'No')

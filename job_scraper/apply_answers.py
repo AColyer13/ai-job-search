@@ -349,6 +349,11 @@ def _standing_fact(field, job=None):
     if re.search(r"reasonable adjustments|reasonable accommodation", label, re.I):
         no = _no_choice(field)
         return (no, "profile") if no else None
+    if re.search(r"accommodations? (we|that we) (can|could)|accommodations?.{0,40}(interview|hiring|application) process", label, re.I):
+        if field.kind in ("text", "textarea") and not field.options:
+            return "None needed, thank you.", "profile"
+        no = _no_choice(field)
+        return (no, "profile") if no else None
     if re.search(r"have you been referred|were you referred by\b", label, re.I) and not re.search(r"\b(if you|their name|who referred)\b", label, re.I):
         no = _no_choice(field)
         return (no, "profile") if no else None
