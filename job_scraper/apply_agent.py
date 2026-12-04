@@ -1338,6 +1338,7 @@ Adam's question: {question}
         return reopened
 
     FIXED_2026_12_02 = "fixed-2026-12-02"
+    FIXED_2026_12_03 = "fixed-2026-12-03"
 
     def reopen_fixed(self, fits=("high", "medium")):
         """Jobs stopped by a cause fixed on 2026-12-01 get one more try: a Workable page behind a cookie dialog, and a
@@ -1354,6 +1355,16 @@ Adam's question: {question}
             if not auto_apply_ok(job, fits):
                 continue
             job["reopened"] = list(job.get("reopened", [])) + [self.FIXED_2026_12_02]
+            job["status"], job["reason"], job["updated"] = "queued", "", self.now()
+            job["answers"], job["fields"], job["pending"], job["drafts"], job["asked"] = {}, {}, [], {}, None
+            reopened += 1
+        for job in self.jobs.values():  # Workable jobs that stopped with required YES/NO or pay boxes left empty
+            reason = (job.get("reason") or "").lower()
+            if (job["status"] != "handed_off" or "workable.com" not in (job.get("url") or "")
+                    or not ("no confirmation page" in reason or "required questions still empty" in reason)
+                    or self.FIXED_2026_12_03 in job.get("reopened", []) or not auto_apply_ok(job, fits)):
+                continue
+            job["reopened"] = list(job.get("reopened", [])) + [self.FIXED_2026_12_03]
             job["status"], job["reason"], job["updated"] = "queued", "", self.now()
             job["answers"], job["fields"], job["pending"], job["drafts"], job["asked"] = {}, {}, [], {}, None
             reopened += 1

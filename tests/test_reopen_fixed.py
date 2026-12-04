@@ -67,3 +67,12 @@ def test_saving_state_survives_a_brief_file_lock(env, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     agent.save()
     assert calls["n"] == 3 and agent.state_path.exists()
+
+
+def test_a_workable_job_stopped_for_no_confirmation_is_reopened_once(env):
+    agent, tg, forms, job = make_agent(env, BASIC)
+    job.update(status="handed_off", fit="high", url="https://apply.workable.com/x/j/1/apply/",
+               reason="No confirmation page, and no confirmation email, after a second attempt.")
+    assert agent.reopen_fixed() == 1 and job["status"] == "queued"
+    job["status"], job["reason"] = "handed_off", "No confirmation page, and no confirmation email, after a second attempt."
+    assert agent.reopen_fixed() == 0
