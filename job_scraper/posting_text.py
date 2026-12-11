@@ -327,8 +327,10 @@ def enrich(jobs, workers=8, only=None):
 # --- the employer's own apply page ---------------------------------------------------------
 # A job that reached us through an aggregator (Himalayas, startup.jobs, WhatJobs) has a link to the
 # repost, often a page that returns 403 to scripts. Many employers publish the same job on a public
-# ATS board API (Greenhouse, Lever, Ashby, Workable). When the company's board lists a job with the
-# same title, that listing is the real apply page and carries the full text.
+# ATS board API (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday). When the company's
+# board lists a job with the same title, that listing is the real apply page and carries the full text.
+# LinkedIn shows the employer's link only after sign-in (checked 2026-12-10), so a LinkedIn job is
+# found the same way, on the company's board.
 BOARD_TIMEOUT = 10
 _BOARD_CACHE = {}
 _NAME_NOISE_RE = re.compile(
@@ -359,13 +361,91 @@ def board_slugs(job):
     return out[:4]
 
 
-def _get_json(url):
+def _get_json(url, body=None):
+    """JSON from a GET, or from a POST when `body` is given. None on any failure."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers)
         with urllib.request.urlopen(req, timeout=BOARD_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception:
         return None
+
+
+# --- boards the search has already seen for a company --------------------------------------
+# The guessed board names above miss when the board name differs from the company name
+# ("Bennetts Company" on a Workday site, "Shift5" on Greenhouse as "shift5inc"). The search sees
+# 270k postings, many of them on the employer's own ATS. Every board found there for a company
+# is a board to look the job up on. (2026-12-10: 59 of 210 jobs stopped on a job board's robot check
+# or sign-in had their employer's own board in this history; guessing names found 4 of 120.)
+_BOARD_REF_RES = (
+    ("greenhouse", re.compile(r"greenhouse\.io/embed/job_app\?(?:[^#]*&)?for=([\w-]+)", re.I)),
+    ("greenhouse", re.compile(r"(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?!embed\b|v1\b)([\w-]+)/jobs/", re.I)),
+    ("lever", re.compile(r"jobs\.lever\.co/([\w.-]+)/[0-9a-f-]{36}", re.I)),
+    ("ashby", re.compile(r"jobs\.ashbyhq\.com/([\w.%-]+)/[0-9a-f-]{36}", re.I)),
+    ("workable", re.compile(r"apply\.workable\.com/(?!j/|api/)([\w-]+)/j/", re.I)),
+    ("smartrecruiters", re.compile(r"(?:jobs|careers)\.smartrecruiters\.com/([\w-]+)/\d", re.I)),
+    ("workday", re.compile(r"https?://([\w-]+\.wd\d+\.myworkdayjobs\.com)/(?:[a-z]{2}-[A-Z]{2}/)?([\w-]+)/job/", re.I)),
+)
+_HISTORY = None  # company_key -> [(ats, slug)], best first; None until load_history()
+# 2: boards from history, Workday and SmartRecruiters, place-free title match, listings abroad refused.
+RESOLVER_VERSION = 2
+HISTORY_BOARDS_PER_COMPANY = 3
+
+
+def board_ref(url):
+    """(ats, slug) for a posting URL on an employer's own ATS board, or None.
+
+    A Workday slug is "host|site", for example "acme.wd5.myworkdayjobs.com|External".
+    """
+    for ats, rx in _BOARD_REF_RES:
+        m = rx.search(url or "")
+        if m:
+            slug = "|".join(m.groups()) if ats == "workday" else m.group(1)
+            return ats, slug
+    return None
+
+
+def load_history(path=None, store=None):
+    """Index the employer boards in seen_jobs.json by company. Loads once per process.
+
+    `store` (the {"seen": {url: record}} dict) skips the file read, for tests and callers that
+    already hold it.
+    """
+    global _HISTORY
+    if _HISTORY is not None and store is None:
+        return _HISTORY
+    import pipeline
+    from collections import Counter, defaultdict
+
+    if store is None:
+        try:
+            with open(path or pipeline.SEEN_PATH, encoding="utf-8") as fh:
+                store = json.load(fh)
+        except (OSError, ValueError):
+            store = {}
+    counts = defaultdict(Counter)
+    for url, rec in ((store or {}).get("seen") or {}).items():
+        ref = board_ref(url)
+        if ref and isinstance(rec, dict):
+            key = pipeline.company_key(rec.get("company"))
+            if key:
+                counts[key][ref] += 1
+    _HISTORY = {k: [ref for ref, _ in c.most_common(HISTORY_BOARDS_PER_COMPANY)] for k, c in counts.items()}
+    return _HISTORY
+
+
+def history_boards(job):
+    """Boards seen for this job's company, best first. [] before load_history() runs."""
+    if not _HISTORY:
+        return []
+    import pipeline
+
+    return list(_HISTORY.get(pipeline.company_key(job.get("company")), []))
 
 
 def _board_jobs(ats, slug):
@@ -404,57 +484,201 @@ def _board_jobs(ats, slug):
     return rows
 
 
+# Boards too large to list whole: searched by the job's title instead. Text is read afterwards
+# from the one listing picked (fetch_text knows the Workday JSON endpoint).
+SEARCHED_BOARDS = ("workday", "smartrecruiters")
+
+
+def _search_board(ats, slug, title):
+    """[{title, url, text, location}] from a title search on one Workday or SmartRecruiters board."""
+    key = (ats, slug, _words(title))
+    if key in _BOARD_CACHE:
+        return _BOARD_CACHE[key]
+    rows = []
+    if ats == "workday" and "|" in slug:
+        host, site = slug.split("|", 1)
+        tenant = host.split(".")[0]
+        data = _get_json(f"https://{host}/wday/cxs/{tenant}/{site}/jobs",
+                         body={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": title or ""})
+        for j in (data or {}).get("jobPostings", []) if isinstance(data, dict) else []:
+            path = j.get("externalPath") or ""
+            if path.startswith("/job/"):
+                rows.append({"title": j.get("title"), "url": f"https://{host}/{site}{path}", "text": "",
+                             "location": j.get("locationsText") or ""})
+    elif ats == "smartrecruiters":
+        data = _get_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
+                         f"?limit=100&q={urllib.parse.quote(title or '')}")
+        for j in (data or {}).get("content", []) if isinstance(data, dict) else []:
+            where = j.get("location") or {}
+            rows.append({"title": j.get("name"), "url": f"https://jobs.smartrecruiters.com/{slug}/{j.get('id')}",
+                         "text": "", "location": ("Remote " if where.get("remote") else "")
+                         + str(where.get("fullLocation") or where.get("city") or "")})
+    rows = [r for r in rows if r["title"] and r["url"]]
+    _BOARD_CACHE[key] = rows
+    return rows
+
+
 _REMOTE_LOC_RE = re.compile(r"remote|united states|usa|\bus\b|anywhere", re.I)
+# What a board adds to a title to say where or how the job is worked, never what the job is.
+_TITLE_PLACE_RE = re.compile(
+    r"\s*(?:[-–—|,:]\s*|\()\s*(?:remote|hybrid|on-?site|in-?office|us|usa|u\.s\.|united states|north america|"
+    r"anywhere|[a-z .]+,\s*[a-z]{2}|(?:remote|hybrid)[^)]*)\s*\)?\s*$",
+    re.I,
+)
+
+
+def _title_core(title):
+    """The title without a trailing place or work mode: "Sales Engineer - Remote (US)" is "sales engineer"."""
+    text = (title or "").strip()
+    for _ in range(3):
+        cut = _TITLE_PLACE_RE.sub("", text).strip()
+        if cut == text:
+            break
+        text = cut
+    return _words(text)
+
+
+# A listing outside the US is a different job, even with the same title (2026-12-10: a CrowdStrike
+# "Corporate Sales Engineer" found through LinkedIn in the US matched only its Barcelona listing).
+_ABROAD_RE = re.compile(
+    r"\b(?:canada|mexico|brazil|argentina|colombia|chile|peru|costa rica|united kingdom|\buk\b|england|london|"
+    r"ireland|dublin|spain|barcelona|madrid|portugal|lisbon|france|paris|germany|berlin|munich|netherlands|"
+    r"amsterdam|belgium|switzerland|zurich|austria|italy|poland|warsaw|krakow|czech|prague|romania|bulgaria|"
+    r"serbia|ukraine|sweden|stockholm|norway|denmark|finland|israel|tel aviv|india|bangalore|bengaluru|"
+    r"hyderabad|pune|mumbai|chennai|delhi|singapore|philippines|manila|japan|tokyo|korea|china|hong kong|"
+    r"taiwan|vietnam|malaysia|indonesia|thailand|australia|sydney|melbourne|new zealand|south africa|"
+    r"egypt|nigeria|kenya|uae|dubai|saudi|emea|apac|latam)\b",
+    re.I,
+)
+
+
+def _abroad(row, job):
+    """True when the listing names a place outside the US that the job's own location does not."""
+    found = _ABROAD_RE.findall(row.get("location") or "")
+    if not found:
+        return False
+    loc = (job.get("location") or "").lower()
+    return not any(place.lower() in loc for place in found)
+
+
+def _in_place(rows, job):
+    loc = (job.get("location") or "").lower()
+    city = loc.split(",")[0].strip()
+    return [r for r in rows
+            if (city and city in (r.get("location") or "").lower())
+            or (_REMOTE_LOC_RE.search(loc) and _REMOTE_LOC_RE.search(r.get("location") or ""))]
 
 
 def _pick_listing(rows, job):
-    """The board listing with this job's exact title, preferring one in the job's own place."""
+    """The board listing for this job, or None when no listing, or more than one, could be it.
+
+    The exact title wins, preferring one in the job's own place. A title that matches only after the
+    place or work mode is taken off ("Sales Engineer - Remote" and "Sales Engineer") counts only when
+    one listing fits, so "Sales Engineer - SMB" never stands in for "Sales Engineer - Enterprise".
+    """
     title = _words(job.get("title"))
+    rows = [r for r in rows if not _abroad(r, job)]
     same = [r for r in rows if _words(r["title"]) == title]
-    if not same:
+    if same:
+        here = _in_place(same, job)
+        if here:
+            return here[0]
+        return same[0] if len(same) == 1 else None
+    core = _title_core(job.get("title"))
+    if len(core.split()) < 2:
         return None
-    loc = (job.get("location") or "").lower()
-    city = loc.split(",")[0].strip()
-    for r in same:
-        where = (r.get("location") or "").lower()
-        if (city and city in where) or (_REMOTE_LOC_RE.search(loc) and _REMOTE_LOC_RE.search(where)):
-            return r
-    return same[0] if len(same) == 1 else None
+    near = [r for r in rows if _title_core(r["title"]) == core]
+    if len(near) == 1:
+        return near[0]
+    here = _in_place(near, job)
+    return here[0] if len(here) == 1 else None
+
+
+def _boards_to_try(job):
+    """(ats, slug) pairs: boards seen for the company first, then names guessed from it."""
+    pairs = history_boards(job)
+    for slug in board_slugs(job):
+        pairs.extend((ats, slug) for ats in ("greenhouse", "lever", "ashby", "workable"))
+    seen, out = set(), []
+    for pair in pairs:
+        if pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return out
+
+
+_MANY_PLACES_RE = re.compile(r"^\s*\d+\s+locations\s*$", re.I)
+
+
+def _workday_detail(url):
+    """(text, [locations]) for one Workday posting, from its public JSON. ("", []) when unread."""
+    api = _ats_api_url(url)
+    data = _get_json(api) if api else None
+    if api and data is None:  # Workday answers 429 to quick repeats; one slower try
+        time.sleep(3)
+        data = _get_json(api)
+    info = (data or {}).get("jobPostingInfo") if isinstance(data, dict) else None
+    if not isinstance(info, dict):
+        return "", []
+    places = [info.get("location") or ""] + list(info.get("additionalLocations") or [])
+    return html_to_text(unescape(info.get("jobDescription") or "")), [p for p in places if p]
 
 
 def resolve_apply(job):
     """(apply_url, text, ats) from the company's own public job board, or ("", "", "")."""
-    for slug in board_slugs(job):
-        for ats in ("greenhouse", "lever", "ashby", "workable"):
-            listing = _pick_listing(_board_jobs(ats, slug), job)
-            if listing:
-                return listing["url"], (listing["text"] or "")[:MAX_CHARS], ats
+    for ats, slug in _boards_to_try(job):
+        rows = _search_board(ats, slug, job.get("title")) if ats in SEARCHED_BOARDS else _board_jobs(ats, slug)
+        listing = _pick_listing(rows, job)
+        if not listing:
+            continue
+        text = listing["text"] or ""
+        if ats == "workday":
+            # "3 Locations" hides where the job is; the posting lists every place.
+            text, places = _workday_detail(listing["url"])
+            if places and all(_abroad({"location": p}, job) for p in places):
+                continue
+            if not places and _MANY_PLACES_RE.search(listing.get("location") or ""):
+                continue  # could be abroad, and nothing says otherwise
+        if not text:
+            status, fetched = fetch_text(listing["url"], job.get("company"))
+            text = fetched if status == "opened" else ""
+        return listing["url"], text[:MAX_CHARS], ats
     return "", "", ""
 
 
-def resolve_apply_links(jobs, only=None, today=None, workers=8, retry_days=3):
+def resolve_apply_links(jobs, only=None, today=None, workers=8, retry_days=3, history=True):
     """Replace aggregator links with the employer's own apply page where its board lists the job.
 
     Sets apply_url, apply_source and apply_checked on each job tried. A found listing also supplies the
     posting text when the aggregator page could not be read. A job tried in the last `retry_days` days
-    is skipped. Returns {"found": n, "tried": n}.
+    is skipped. `history` loads the boards seen in seen_jobs.json first. Returns {"found": n, "tried": n}.
     """
     import pipeline
     from datetime import date, timedelta
 
     today = today or date.today()
     recent = (today - timedelta(days=retry_days)).isoformat()
+
+    def due(j):
+        if (j.get("apply_checked") or "") <= recent:
+            return True
+        # A job the agent would apply to, checked by an older resolver, is checked again now.
+        return j.get("fit") in ("high", "medium") and int(j.get("apply_checked_v") or 1) < RESOLVER_VERSION
+
     todo = [
         j for j in jobs
         if pipeline._is_aggregator(j)
         and not j.get("apply_url")
-        and (j.get("apply_checked") or "") <= recent
+        and due(j)
         and (only is None or only(j))
     ]
+    if todo and history:
+        load_history()
 
     def work(job):
         url, text, ats = resolve_apply(job)
         job["apply_checked"] = today.isoformat()
+        job["apply_checked_v"] = RESOLVER_VERSION
         if not url:
             return False
         job["apply_url"], job["apply_source"] = url, ats

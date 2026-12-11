@@ -990,12 +990,105 @@ def test_resolve_apply_links_sets_the_employer_link_and_text(monkeypatch):
     monkeypatch.setattr(pt, "resolve_apply", lambda job: ("https://jobs.example/a", "Real posting text. " * 40, "lever"))
     aggregator = {"title": "T", "company": "C", "url": "https://himalayas.app/companies/c/jobs/t", "body_status": "unread"}
     own = {"title": "T2", "company": "C", "url": "https://jobs.lever.co/c/1"}
-    out = pt.resolve_apply_links([aggregator, own], workers=1)
+    out = pt.resolve_apply_links([aggregator, own], workers=1, history=False)
     assert out == {"found": 1, "tried": 1}
     assert aggregator["apply_url"] == "https://jobs.example/a" and aggregator["body_status"] == "opened"
     assert "apply_url" not in own
-    again = pt.resolve_apply_links([aggregator], workers=1)
+    again = pt.resolve_apply_links([aggregator], workers=1, history=False)
     assert again["tried"] == 0
+
+
+@pytest.mark.parametrize("url,ref", [
+    ("https://job-boards.greenhouse.io/shift5inc/jobs/6135301004", ("greenhouse", "shift5inc")),
+    ("https://boards.greenhouse.io/embed/job_app?for=gleanwork&token=4717716005", ("greenhouse", "gleanwork")),
+    ("https://jobs.lever.co/everbridge/7ad6cb34-3204-4c14-baf2-c9cd32735b2d", ("lever", "everbridge")),
+    ("https://jobs.ashbyhq.com/Cyberhaven/4c459a62-9d6e-465c-aeef-d9ae6e87348a", ("ashby", "Cyberhaven")),
+    ("https://apply.workable.com/senseye/j/56F6BB2046/", ("workable", "senseye")),
+    ("https://jobs.smartrecruiters.com/Keenfinity/744000162535219", ("smartrecruiters", "Keenfinity")),
+    ("https://hpe.wd5.myworkdayjobs.com/en-US/Jobsathpe/job/Spring-Texas/Engineer_1213624-1?utm_source=x",
+     ("workday", "hpe.wd5.myworkdayjobs.com|Jobsathpe")),
+    ("https://apply.workable.com/j/56F6BB2046", None),
+    ("https://himalayas.app/companies/acme/jobs/sales-engineer", None),
+])
+def test_board_ref_reads_the_employer_board_from_a_posting_url(url, ref):
+    assert _posting_text().board_ref(url) == ref
+
+
+def test_history_finds_a_board_whose_name_is_not_the_company_name(monkeypatch):
+    pt = _posting_text()
+    store = {"seen": {
+        "https://job-boards.greenhouse.io/shift5inc/jobs/1": {"company": "Shift5, Inc.", "title": "X"},
+        "https://job-boards.greenhouse.io/shift5inc/jobs/2": {"company": "Shift5", "title": "Y"},
+        "https://www.linkedin.com/jobs/view/3": {"company": "Shift5", "title": "Z"},
+    }}
+    monkeypatch.setattr(pt, "_HISTORY", None)
+    pt.load_history(store=store)
+    rows = [{"title": "Solutions Engineer", "url": "https://job-boards.greenhouse.io/shift5inc/jobs/9", "text": "t",
+             "location": "Remote - US"}]
+    monkeypatch.setattr(pt, "_board_jobs", lambda ats, slug: rows if (ats, slug) == ("greenhouse", "shift5inc") else [])
+    job = {"title": "Solutions Engineer", "company": "Shift5", "location": "Remote (United States)",
+           "url": "https://www.linkedin.com/jobs/view/4"}
+    assert pt.history_boards(job) == [("greenhouse", "shift5inc")]
+    assert pt.resolve_apply(job) == ("https://job-boards.greenhouse.io/shift5inc/jobs/9", "t", "greenhouse")
+    monkeypatch.setattr(pt, "_HISTORY", None)
+
+
+def _listing(title, location="Remote - US", url=None):
+    return {"title": title, "url": url or f"https://jobs.example/{title}", "text": "t", "location": location}
+
+
+def test_a_title_matches_without_its_place_only_when_one_listing_fits():
+    pt = _posting_text()
+    job = {"title": "Sales Engineer - Remote (US)", "location": "Remote (United States)"}
+    assert pt._pick_listing([_listing("Sales Engineer")], job)["title"] == "Sales Engineer"
+    two = [_listing("Sales Engineer (Chicago, IL)", "Chicago, IL"), _listing("Sales Engineer - Remote", "Remote - US")]
+    assert pt._pick_listing(two, job)["title"] == "Sales Engineer - Remote"
+    smb = {"title": "Sales Engineer - SMB", "location": "Remote (United States)"}
+    assert pt._pick_listing([_listing("Sales Engineer - Enterprise")], smb) is None  # the segment is not a place
+    assert pt._pick_listing([_listing("Senior Sales Engineer")], {"title": "Sales Engineer - Remote"}) is None
+
+
+def test_a_listing_abroad_is_never_the_us_job():
+    pt = _posting_text()
+    job = {"title": "Corporate Sales Engineer", "location": "Remote (United States)"}
+    assert pt._pick_listing([_listing("Corporate Sales Engineer", "Spain - Barcelona")], job) is None
+    assert pt._pick_listing([_listing("Corporate Sales Engineer", "USA - Austin, TX")], job) is not None
+    canada = {"title": "Corporate Sales Engineer", "location": "Toronto, Canada"}
+    assert pt._pick_listing([_listing("Corporate Sales Engineer", "Toronto, Canada")], canada) is not None
+
+
+def test_a_workday_listing_in_several_places_is_checked_against_every_place(monkeypatch):
+    pt = _posting_text()
+    url = "https://icon.wd3.myworkdayjobs.com/External/job/Ireland-Dublin/AI-Engineer_JR1"
+    monkeypatch.setattr(pt, "_boards_to_try", lambda job: [("workday", "icon.wd3.myworkdayjobs.com|External")])
+    monkeypatch.setattr(pt, "_search_board", lambda ats, slug, title: [_listing("AI Engineer", "8 Locations", url)])
+    job = {"title": "AI Engineer", "company": "ICON", "location": "Remote (United States)"}
+    monkeypatch.setattr(pt, "_workday_detail", lambda u: ("text", ["Ireland, Dublin", "India, Chennai"]))
+    assert pt.resolve_apply(job) == ("", "", "")
+    monkeypatch.setattr(pt, "_workday_detail", lambda u: ("text", ["Ireland, Dublin", "USA - Remote"]))
+    assert pt.resolve_apply(job) == (url, "text", "workday")
+    monkeypatch.setattr(pt, "_workday_detail", lambda u: ("", []))  # unread: "8 Locations" could all be abroad
+    assert pt.resolve_apply(job) == ("", "", "")
+
+
+def test_jobs_checked_by_the_old_resolver_are_checked_again_when_they_could_be_applied_to(monkeypatch):
+    pt = _posting_text()
+    from datetime import date
+    monkeypatch.setattr(pt, "resolve_apply", lambda job: ("", "", ""))
+    today = date(2026, 12, 10)
+    old = {"title": "T", "company": "C", "url": "https://www.jobleads.com/us/job/t", "fit": "medium",
+           "apply_checked": "2026-12-09"}
+    low = dict(old, fit="low")
+    out = pt.resolve_apply_links([old, low], today=today, workers=1, history=False)
+    assert out["tried"] == 1 and old["apply_checked_v"] == pt.RESOLVER_VERSION
+    assert pt.resolve_apply_links([old, low], today=today, workers=1, history=False)["tried"] == 0
+
+
+def test_job_boards_seen_stopping_the_agent_count_as_reposts():
+    for url in ("https://www.jobleads.com/us/job/x", "https://jobgether.com/offer/x", "https://us.trabajo.org/job-1",
+                "https://www.talent.com/view?id=1", "https://www.learn4good.com/jobs/x"):
+        assert pipeline._is_aggregator({"url": url}), url
+    assert not pipeline._is_aggregator({"url": "https://jobs.smartrecruiters.com/Acme/1"})
 
 
 def _himalayas_page(*slugs, body="Real posting text. " * 30):

@@ -526,6 +526,10 @@ AGGREGATOR_HOSTS = (
     "echojobs.io", "wellfound.com", "builtin.com", "indeed.com", "ziprecruiter.com",
     "glassdoor.com", "google.com/search", "governmentjobs.com", "arbeitnow.com",
     "remoteok.com", "weworkremotely.com", "workingnomads.com", "jobicy.com", "remotive.com",
+    # Seen in the applied log 2026-12-10, each stopping jobs on a robot check, a sign-in or a page with
+    # no form: the employer's own board is looked up for them too.
+    "jobleads.com", "jobgether.com", "talent.com", "learn4good.com", "trabajo.org", "jobright.ai",
+    "bebee.com", "hubstafftalent.net", "monster.com", "dice.com", "4dayweek.io", "theladders.com",
 )
 
 
