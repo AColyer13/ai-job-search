@@ -659,8 +659,11 @@ class SkipSource(Exception):
 
 
 def _keep_title(title):
+    """A title worth grading. Early-career technology programs ("Technology Leadership Program") count even
+    without an engineering word: five of Adam's seven interviews came from such programs (2026-12-10)."""
+    import scoring
     t = title or ""
-    return bool(TECH_TITLE_RE.search(t)) and not NON_ENGLISH_TITLE_RE.search(t)
+    return (bool(TECH_TITLE_RE.search(t)) or scoring.tech_program(t)) and not NON_ENGLISH_TITLE_RE.search(t)
 
 
 REMOTEOK_TAGS = ("", "sales", "customer-support", "full-stack", "junior", "engineer")
@@ -1290,6 +1293,14 @@ def src_usajobs():
 # `tools/probe_company_board.py <platform> <slug>` before adding it to
 # queries.json's "company_boards" list.
 
+def _epoch_ms_date(value):
+    """Lever's createdAt is milliseconds since 1970; the first ten digits are not a date (fixed 2026-12-10)."""
+    try:
+        return datetime.fromtimestamp(int(value) / 1000, timezone.utc).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
 def _gh_board_jobs(slug):
     data = _get_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
     out = []
@@ -1298,7 +1309,7 @@ def _gh_board_jobs(slug):
         out.append({
             "title": j.get("title"),
             "location": loc,
-            "date": (j.get("updated_at") or "")[:10],
+            "date": (j.get("first_published") or j.get("updated_at") or "")[:10],
             "url": j.get("absolute_url"),
             "id": str(j.get("id") or ""),
             "work_mode": "remote" if "remote" in loc.lower() else None,
@@ -1317,7 +1328,7 @@ def _lever_board_jobs(slug):
         out.append({
             "title": j.get("text"),
             "location": loc,
-            "date": (str(j.get("createdAt") or "")[:10]),
+            "date": _epoch_ms_date(j.get("createdAt")),
             "url": j.get("hostedUrl"),
             "id": str(j.get("id") or ""),
             "work_mode": "remote" if "remote" in loc.lower() else None,
@@ -1376,6 +1387,71 @@ def src_boards():
     return out
 
 
+WORKDAY_QUERIES = ("software engineer", "associate", "early career", "new grad", "graduate",
+                   "technology program", "apprentice")
+_WORKDAY_SEVERAL_RE = re.compile(r"^\d+\s+locations?$", re.I)
+_WORKDAY_AGE_RE = re.compile(r"posted\s+(today|yesterday|(\d+)\+?\s+days?\s+ago)", re.I)
+
+
+def _workday_posted(text, today=None):
+    """ISO date from Workday's "Posted 3 Days Ago" / "Posted Today"; "" when it says nothing usable."""
+    m = _WORKDAY_AGE_RE.search(text or "")
+    if not m:
+        return ""
+    days = 0 if m.group(1).lower() == "today" else 1 if m.group(1).lower() == "yesterday" else int(m.group(2))
+    return ((today or date.today()) - timedelta(days=days)).isoformat()
+
+
+def src_workday_boards(search=None, detail=None):
+    """Large employers' own Workday career sites (queries.json "workday_boards"), searched for entry and program
+    titles. Five of Adam's seven interviews came from big employers' early-career programs on their own sites
+    (2026-12-10). One board's failure never stops the others."""
+    import posting_text
+    search = search or posting_text.workday_search
+    boards = json.loads(QUERIES_PATH.read_text(encoding="utf-8")).get("workday_boards") or []
+    if not boards:
+        raise SkipSource("no entries in queries.json 'workday_boards'")
+    work = [(b, q) for b in boards for q in WORKDAY_QUERIES]
+
+    def one(item):
+        b, q = item
+        try:
+            return b, search(b["host"], b["site"], q)
+        except Exception as e:  # noqa: BLE001
+            print(f"    SKIP workday_boards.{b.get('name')} {q!r}: {type(e).__name__}: {e}", flush=True)
+            return b, []
+
+    from concurrent.futures import ThreadPoolExecutor
+    out, urls, answered = [], set(), set()
+    with ThreadPoolExecutor(8) as pool:
+        for b, rows in pool.map(one, work):
+            if rows:
+                answered.add(b["host"] + b["site"])
+            for r in rows:
+                if r["url"] in urls or not _keep_title(r["title"]):
+                    continue
+                urls.add(r["url"])
+                loc = r.get("location") or ""
+                out.append({"title": r["title"], "company": b["name"], "location": loc, "url": r["url"],
+                            "date": _workday_posted(r.get("posted")), "id": r["url"].rsplit("_", 1)[-1],
+                            "work_mode": "remote" if "remote" in loc.lower() else None, "skills": [],
+                            "description": "", "portal": "workday"})
+    if not answered:
+        raise RuntimeError(f"none of {len(boards)} Workday boards answered")
+    # "7 Locations" cannot be placed in a location tier, so those rows would be dropped unread. Their own page
+    # names every location (and carries the posting text).
+    several = [j for j in out if _WORKDAY_SEVERAL_RE.match(j["location"])]
+    with ThreadPoolExecutor(4) as pool:  # Workday answers 429 when pressed harder
+        for j, info in zip(several, pool.map(lambda j: (detail or posting_text.workday_detail)(j["url"]), several)):
+            places = [info.get("location") or ""] + list(info.get("additionalLocations") or [])
+            if any(places):
+                j["location"] = "; ".join(p for p in places if p)
+                j["work_mode"] = "remote" if "remote" in j["location"].lower() else None
+            if info.get("jobDescription"):
+                j["description"] = _strip_html(info["jobDescription"])[:DESC_MAX]
+    return out
+
+
 HTTP_SOURCES = {
     "remoteok": src_remoteok,
     "remotive": src_remotive,
@@ -1392,6 +1468,7 @@ HTTP_SOURCES = {
     "jsearch": src_jsearch,
     "usajobs": src_usajobs,
     "boards": src_boards,
+    "workday_boards": src_workday_boards,
 }
 
 
@@ -1781,6 +1858,19 @@ def _load_run_jobs(rd):
     return list(uniq.values()), health
 
 
+def junk_hosts():
+    """`junk_hosts` in queries.json: repost sites whose rows are dropped before grading."""
+    try:
+        return tuple(h.lower() for h in json.loads(QUERIES_PATH.read_text(encoding="utf-8")).get("junk_hosts") or ())
+    except (OSError, ValueError):
+        return ()
+
+
+def is_junk(job, hosts):
+    url = (job.get("url") or "").lower()
+    return any(h in url for h in hosts)
+
+
 def cmd_process(args):
     rd = run_dir(args)
     seen = load_seen()["seen"]
@@ -1792,7 +1882,10 @@ def cmd_process(args):
 
     survivors = []
     skipped_seen = skipped_loc = skipped_lang = 0
+    junk = junk_hosts()
     for j in jobs:
+        if is_junk(j, junk):
+            continue
         if NON_ENGLISH_TITLE_RE.search(j.get("title") or ""):
             skipped_lang += 1
             continue

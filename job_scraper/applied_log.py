@@ -263,6 +263,10 @@ def resume_version(resume, hash_file=True):
     may no longer be the one that was submitted)."""
     if not resume:
         return ""
+    import resume_tailor
+    base = resume_tailor.base_of(resume)
+    if base:  # a per-job tailored copy counts as its base resume, marked tailored, so the yield report can group it
+        return resume_version(base, hash_file) + "+tailored"
     path = Path(str(resume).replace("\\", "/"))
     if hash_file:
         try:

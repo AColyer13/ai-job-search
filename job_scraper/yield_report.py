@@ -14,8 +14,13 @@ Two rules keep the numbers honest:
   * A rate comes with a 95% interval (Wilson). With a handful of applications the interval spans most of 0 to
     100%, which is the point: the report says "thin" instead of letting a 0 out of 5 look like a finding.
 
-Nothing here changes the pipeline. It prints; you decide. The closing line says whether there is enough data
-to decide anything yet.
+A group with at least 40 graded applications is also tested against all the others (2026-12-10): if it had
+the same reply rate as the rest, how likely is a positive count this far from theirs? Under 5% is printed as
+"act on this". A gap that size is real enough to change a source, a cutoff or a resume, even before the whole
+search reaches the 100 applications and 10 positive replies it once had to wait for (0 positive replies from
+98 AI applications against 6 from Adam's own was a finding long before that).
+
+Nothing here changes the pipeline. It prints; you decide.
 """
 import argparse
 import csv
@@ -30,8 +35,10 @@ ROOT = Path(__file__).resolve().parent.parent
 TRACKER_PATH = ROOT / "job_search_tracker.csv"
 
 MATURE_DAYS = 21
-MIN_APPLICATIONS_TO_DECIDE = 100
+MIN_APPLICATIONS_TO_DECIDE = 100  # below these the whole report is labelled thin data; a tested gap still counts
 MIN_POSITIVES_TO_DECIDE = 10
+MIN_TESTED = 40
+ACT_BELOW = 0.05
 
 POSITIVE = {"interview", "offer", "hired", "offer declined", "interview only"}
 NEGATIVE = {"rejected"}
@@ -51,6 +58,28 @@ def wilson(positive, n, z=1.96):
     centre = (p + z * z / (2 * n)) / denom
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
     return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def binomial_tail(k, n, p, lower):
+    """P(X <= k) when lower, else P(X >= k), for X ~ Binomial(n, p)."""
+    ks = range(0, k + 1) if lower else range(k, n + 1)
+    return min(1.0, sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in ks))
+
+
+def against_the_rest(positive, n, rest_positive, rest_n):
+    """(direction, chance) for a group whose rate differs from the rest; None when it does not or cannot.
+
+    direction is "fewer" or "more"; chance is the one-sided binomial probability of a count this far from the
+    rest's rate if the group shared it. When the rest have no positive replies at all, a group with none is
+    not "fewer"; one with some is tested with a rate of half a reply among the rest, so it is never zero."""
+    if n < MIN_TESTED or rest_n == 0:
+        return None
+    rate = max(rest_positive, 0.5) / rest_n
+    if positive / n < rate:
+        return ("fewer", binomial_tail(positive, n, rate, lower=True)) if rest_positive else None
+    if positive / n > rate:
+        return "more", binomial_tail(positive, n, rate, lower=False)
+    return None
 
 
 def score_bucket(row):
@@ -107,8 +136,9 @@ def summarize(rows, today):
     return matured, too_new, undated
 
 
-def group_table(title, key, matured, min_n):
+def group_table(title, key, matured, min_n, findings=None):
     groups = defaultdict(list)
+    total_positive = sum(_status(r) in POSITIVE for r in matured)
     for row in matured:
         groups[key(row)].append(row)
     lines = [title, f"  {'group':<34}{'apps':>5}{'positive':>9}{'rejected':>9}{'rate (95% range)':>24}"]
@@ -119,6 +149,12 @@ def group_table(title, key, matured, min_n):
         low, high = wilson(positive, n)
         rate = f"{positive / n:>4.0%} ({low:.0%}-{high:.0%})"
         note = "  thin: read as noise" if n < min_n else ""
+        tested = against_the_rest(positive, n, total_positive - positive, len(matured) - n)
+        if tested and tested[1] < ACT_BELOW:
+            note = f"  act on this: {tested[0]} replies than the rest (chance {tested[1]:.1%})"
+            if findings is not None:
+                findings.append(f"{title}: {name} has {tested[0]} replies than the rest "
+                                f"({positive}/{n}; chance {tested[1]:.1%} if it were the same)")
         lines.append(f"  {name[:33]:<34}{n:>5}{positive:>9}{rejected:>9}{rate:>24}{note}")
     return lines
 
@@ -137,19 +173,23 @@ def build_report(rows, today, min_n=25):
     out.append("")
     if not matured:
         out.append("Nothing is old enough to grade yet.")
+    findings = []
     for title, key in DIMENSIONS:
         if matured:
-            out.extend(group_table(title, key, matured, min_n))
+            out.extend(group_table(title, key, matured, min_n, findings))
             out.append("")
-    if len(matured) >= MIN_APPLICATIONS_TO_DECIDE and positives >= MIN_POSITIVES_TO_DECIDE:
-        verdict = "Enough data to start acting on large gaps between groups. Check the ranges first."
+    if findings:
+        out.append(f"Act on these ({len(findings)}): each gap is under a {ACT_BELOW:.0%} chance of being luck.")
+        out.extend(f"  - {f}" for f in findings)
     else:
-        verdict = (
-            f"Not enough to decide anything. Wait for {MIN_APPLICATIONS_TO_DECIDE}+ graded applications and "
-            f"{MIN_POSITIVES_TO_DECIDE}+ positive replies (now {len(matured)} and {positives}). "
-            "Do not drop a source, change the score cutoffs or pick a resume from these numbers."
-        )
-    out.append(verdict)
+        out.append(f"No group of {MIN_TESTED}+ differs from the rest beyond chance. Do not drop a source, change the "
+                   "score cutoffs or pick a resume from these numbers.")
+    if len(matured) < MIN_APPLICATIONS_TO_DECIDE or positives < MIN_POSITIVES_TO_DECIDE:
+        short = [f"{len(matured)} graded applications (under {MIN_APPLICATIONS_TO_DECIDE})"
+                 if len(matured) < MIN_APPLICATIONS_TO_DECIDE else "",
+                 f"{positives} positive replies (under {MIN_POSITIVES_TO_DECIDE})"
+                 if positives < MIN_POSITIVES_TO_DECIDE else ""]
+        out.append(f"Thin data overall: {' and '.join(x for x in short if x)}. Groups marked thin are noise.")
     return "\n".join(out)
 
 

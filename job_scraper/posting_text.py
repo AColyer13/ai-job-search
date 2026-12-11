@@ -489,6 +489,31 @@ def _board_jobs(ats, slug):
 SEARCHED_BOARDS = ("workday", "smartrecruiters")
 
 
+def workday_search(host, site, text, limit=20):
+    """[{title, url, location, posted}] from the public search on one Workday career site (the "cxs" JSON the
+    site's own page calls). `posted` is Workday's wording, "Posted 3 Days Ago". [] on any failure."""
+    tenant = host.split(".")[0]
+    data = _get_json(f"https://{host}/wday/cxs/{tenant}/{site}/jobs",
+                     body={"appliedFacets": {}, "limit": limit, "offset": 0, "searchText": text or ""})
+    rows = []
+    for j in (data or {}).get("jobPostings", []) if isinstance(data, dict) else []:
+        path = j.get("externalPath") or ""
+        if path.startswith("/job/") and j.get("title"):
+            rows.append({"title": j.get("title"), "url": f"https://{host}/{site}{path}",
+                         "location": j.get("locationsText") or "", "posted": j.get("postedOn") or ""})
+    return rows
+
+
+def workday_detail(url):
+    """The jobPostingInfo dict for one Workday posting URL (https://HOST/SITE/job/...), {} on any failure."""
+    m = re.match(r"https://([^/]+)/(?:[a-z]{2}-[A-Z]{2}/)?([^/]+)(/job/.+)$", url or "")
+    if not m:
+        return {}
+    host, site, path = m.groups()
+    data = _get_json(f"https://{host}/wday/cxs/{host.split('.')[0]}/{site}{path}")
+    return (data or {}).get("jobPostingInfo") or {} if isinstance(data, dict) else {}
+
+
 def _search_board(ats, slug, title):
     """[{title, url, text, location}] from a title search on one Workday or SmartRecruiters board."""
     key = (ats, slug, _words(title))
@@ -497,14 +522,7 @@ def _search_board(ats, slug, title):
     rows = []
     if ats == "workday" and "|" in slug:
         host, site = slug.split("|", 1)
-        tenant = host.split(".")[0]
-        data = _get_json(f"https://{host}/wday/cxs/{tenant}/{site}/jobs",
-                         body={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": title or ""})
-        for j in (data or {}).get("jobPostings", []) if isinstance(data, dict) else []:
-            path = j.get("externalPath") or ""
-            if path.startswith("/job/"):
-                rows.append({"title": j.get("title"), "url": f"https://{host}/{site}{path}", "text": "",
-                             "location": j.get("locationsText") or ""})
+        rows = [{k: r[k] for k in ("title", "url", "location")} | {"text": ""} for r in workday_search(host, site, title)]
     elif ats == "smartrecruiters":
         data = _get_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
                          f"?limit=100&q={urllib.parse.quote(title or '')}")

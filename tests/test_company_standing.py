@@ -207,7 +207,7 @@ class Store(unittest.TestCase):
 
 class GradeImpact(unittest.TestCase):
     def _score(self, stood, **job):
-        job.setdefault("title", "Solutions Engineer")
+        job.setdefault("title", "Associate Solutions Engineer")
         job.setdefault("company", "Acme Software")
         job.setdefault("location", "Remote (United States)")
         job.setdefault("description", BODY)

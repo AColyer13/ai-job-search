@@ -46,9 +46,32 @@ def test_score_zero_is_its_own_bucket_and_blank_is_unknown():
 
 def test_small_data_says_not_to_decide():
     text = yield_report.build_report([row("2026-10-01", "interview")] + [row("2026-10-01")] * 5, TODAY)
-    assert "thin: read as noise" in text and "Not enough to decide anything" in text
+    assert "thin: read as noise" in text and "No group of 40+ differs" in text and "Thin data overall" in text
 
 
 def test_old_tracker_without_yield_columns_still_reports():
     old = {"date": "2026-10-01", "status": "applied", "role_type": "qa", "channel": "greenhouse form"}
     assert "unknown" in yield_report.build_report([old], TODAY)
+
+
+def test_binomial_tail_matches_hand_values():
+    assert abs(yield_report.binomial_tail(0, 10, 0.1, lower=True) - 0.9 ** 10) < 1e-12
+    assert abs(yield_report.binomial_tail(1, 2, 0.5, lower=False) - 0.75) < 1e-12
+
+
+def test_a_large_gap_is_flagged_to_act_on_before_the_old_100_and_10_gate():
+    # The 2026-12-10 data in miniature: the AI's 0 of 100 against Adam's 6 of 120.
+    rows = [row("2026-10-01", apply_mode="ai") for _ in range(100)]
+    rows += [row("2026-10-01", "interview", apply_mode="hand") for _ in range(6)]
+    rows += [row("2026-10-01", apply_mode="hand") for _ in range(114)]
+    text = yield_report.build_report(rows, TODAY)
+    ai = next(l for l in text.splitlines() if l.strip().startswith("ai "))
+    assert "act on this: fewer replies than the rest" in ai
+    assert "Act on these" in text and "Who submitted it: hand has more replies" in text
+
+
+def test_groups_under_40_or_with_no_replies_anywhere_are_not_flagged():
+    assert yield_report.against_the_rest(0, 39, 5, 100) is None
+    assert yield_report.against_the_rest(0, 50, 0, 50) is None
+    direction, chance = yield_report.against_the_rest(0, 60, 6, 60)
+    assert direction == "fewer" and chance < 0.05

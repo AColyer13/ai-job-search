@@ -24,9 +24,17 @@ def grade(title, company="Acme Software", location="Remote (United States)", des
 
 
 class TargetRoles(unittest.TestCase):
-    def test_core_bridge_roles_are_high(self):
-        for title in ("Solutions Engineer", "Sales Engineer", "Pre-Sales Consultant", "Technical Sales Representative"):
+    def test_core_bridge_roles_are_high_when_entry_level(self):
+        for title in ("Associate Solutions Engineer", "Junior Sales Engineer", "Associate Pre-Sales Consultant"):
             self.assertEqual(grade(title), "high", title)
+
+    def test_sales_engineer_seats_with_no_entry_sign_top_out_at_medium(self):
+        # 2026-12-10: none of 34 applications to such seats got a positive reply.
+        for title in ("Solutions Engineer", "Sales Engineer", "Pre-Sales Consultant", "Technical Sales Representative",
+                      "Consulting Pre-Sales Systems Engineer", "Solutions Architect"):
+            self.assertNotEqual(grade(title), "high", title)
+        welcome = BODY + " This is an entry-level role; new graduates and career changers are welcome."
+        self.assertEqual(grade("Solutions Engineer", description=welcome), "high")
 
     def test_entry_engineering_is_high(self):
         self.assertEqual(grade("Junior Full Stack Engineer"), "high")
@@ -51,8 +59,8 @@ class LowFits(unittest.TestCase):
         self.assertEqual(grade("Customer Solutions Engineer, EMEA"), "low")
         self.assertEqual(grade("Bilingual Channel Sales Engineer, French"), "low")
         self.assertEqual(grade("Solutions Engineer", location="Toronto, Canada"), "low")
-        self.assertEqual(grade("Solutions Engineer", location="Remote (Canada, USA)"), "high")
-        self.assertEqual(grade("Solutions Engineer", location="Remote - Canada, USA"), "high")
+        self.assertEqual(grade("Associate Solutions Engineer", location="Remote (Canada, USA)"), "high")
+        self.assertEqual(grade("Associate Solutions Engineer", location="Remote - Canada, USA"), "high")
 
     def test_hardware_engineering_sales_is_low_but_technical_sales_seat_is_medium(self):
         self.assertEqual(grade("CNC Machine Tool Sales Engineer"), "low")
@@ -102,7 +110,7 @@ class FitScale(unittest.TestCase):
         return scoring.score(job)
 
     def test_score_and_parts_are_reported(self):
-        out = self.points("Solutions Engineer")
+        out = self.points("Associate Solutions Engineer")
         self.assertGreaterEqual(out["score"], scoring.HIGH_AT)
         self.assertEqual(sum(out["parts"].values()), out["score"])
         for key, cap in scoring.WEIGHTS.items():
@@ -123,8 +131,8 @@ class FitScale(unittest.TestCase):
         self.assertEqual(rich["grade"], "high")
 
     def test_ai_product_ranks_above_a_generic_one(self):
-        ai = self.points("Solutions Engineer", description=BODY + " Our LLM platform runs RAG and AI agents for customers. AI is our core.")
-        plain = self.points("Solutions Engineer")
+        ai = self.points("Associate Solutions Engineer", description=BODY + " Our LLM platform runs RAG and AI agents for customers. AI is our core.")
+        plain = self.points("Associate Solutions Engineer")
         self.assertGreater(ai["score"], plain["score"])
 
     def test_target_roles_outrank_adjacent_ones(self):
@@ -239,7 +247,8 @@ class PostingMinimums(unittest.TestCase):
             self.assertEqual(grade(title), "low", title)
 
     def test_territory_that_includes_his_area_is_fine(self):
-        for title in ("Solutions Engineer - Midwest", "Sales Engineer, Central", "Solutions Engineer (Southeast)"):
+        for title in ("Associate Solutions Engineer - Midwest", "Junior Sales Engineer, Central",
+                      "Associate Solutions Engineer (Southeast)"):
             self.assertEqual(grade(title), "high", title)
 
     def test_a_closed_posting_is_low(self):
@@ -375,15 +384,15 @@ class StateLimits(unittest.TestCase):
 
     def test_relocation_states_stay_gradable(self):
         text = BODY + " Candidates in TX/OK/AR/LA only."
-        self.assertEqual(grade("Solutions Engineer", description=text), "high")
+        self.assertEqual(grade("Associate Solutions Engineer", description=text), "high")
 
     def test_other_states_only_is_low(self):
         text = BODY + " You must reside in California, Washington or Oregon."
         self.assertEqual(grade("Solutions Engineer", description=text), "low")
 
     def test_title_territory_in_relocation_states_is_fine(self):
-        self.assertEqual(grade("Solutions Engineer - TX/OK/AR/LA"), "high")
-        self.assertEqual(grade("Solutions Engineer - Southwest"), "high")
+        self.assertEqual(grade("Associate Solutions Engineer - TX/OK/AR/LA"), "high")
+        self.assertEqual(grade("Associate Solutions Engineer - Southwest"), "high")
         self.assertEqual(grade("Solutions Engineer - NY/NJ/CT"), "low")
 
 
@@ -480,7 +489,7 @@ class ReportedHighs(unittest.TestCase):
 class RequiredDegreeWording(unittest.TestCase):
     def grade_with(self, line):
         text = BODY.replace(" Bachelor's degree or equivalent experience.", "") + STACK + "\n" + line
-        return grade("Solutions Engineer", description=text)
+        return grade("Associate Solutions Engineer", description=text)
 
     def test_required_technical_degrees_are_low(self):
         for line in (
@@ -556,7 +565,7 @@ class CommissionOnlyAndLevels(unittest.TestCase):
 
 
 class CareerChangeBoosts(unittest.TestCase):
-    def score(self, extra, title="Solutions Engineer"):
+    def score(self, extra, title="Associate Solutions Engineer"):
         return scoring.score({"title": title, "company": "Acme Software", "location": "Remote (United States)",
                               "description": BODY + STACK + " " + extra, "body_status": "opened"})
 
@@ -692,15 +701,15 @@ class FoundInTodaysAudit(unittest.TestCase):
 
     def test_a_city_territory_title_is_low(self):
         self.assertEqual(grade("Sales Engineer, Seattle/Portland (Strategic)"), "low")
-        self.assertEqual(grade("Sales Engineer, Minneapolis"), "high")
-        self.assertEqual(grade("Sales Engineer"), "high")
+        self.assertEqual(grade("Junior Sales Engineer, Minneapolis"), "high")
+        self.assertEqual(grade("Junior Sales Engineer"), "high")
 
     def test_a_remote_card_tied_to_a_state_that_is_not_his_is_low(self):
         for location in ("Remote (California)", "Remote, Pennsylvania"):
             self.assertEqual(grade("Sales Engineer", location=location), "low", location)
         for location in ("Remote (Texas)", "Remote - Utah", "Remote - South Carolina", "Remote - Minnesota",
                          "Remote in USA", "Remote (United States)"):
-            self.assertEqual(grade("Sales Engineer", location=location), "high", location)
+            self.assertEqual(grade("Junior Sales Engineer", location=location), "high", location)
 
     def test_a_science_degree_with_no_alternative_is_low(self):
         text = "Qualifications Minimum Qualifications: BS/BA or higher in Bioinformatics. " + BODY + STACK

@@ -1011,6 +1011,12 @@ CAP_ADJACENT = 59     # account management, implementation, onboarding, customer
 CAP_QA = 55
 CAP_UNPROVEN = 69     # level, or openness to a sales background, is not shown in the posting
 CAP_OFF_DOMAIN = 64   # hardware or trade product, or a staffing firm in the middle
+# A sales or solutions engineer seat with no entry-level title or posting wording (2026-12-10, Adam): of 34
+# applications to such seats none got a positive reply and 15 were rejected. Associate, junior and program seats
+# keep their grade.
+CAP_SE_UNPROVEN = 69
+# The seats that cap covers. Wider than CORE_SE_RE: "Pre-Sales Systems Engineer", "Sales Solutions Engineer".
+SE_SEAT_RE = re.compile(r"\b(?:pre[-\s]?sales|presales|sales|solutions?)\s+(?:\w+\s+)?(?:engineer|architect)\b", re.I)
 
 # Roles he is aiming at.
 CORE_SE_RE = re.compile(
@@ -1533,6 +1539,11 @@ def score(job):
     if technical_bridge and unproven:
         cap = min(cap, CAP_UNPROVEN)
         blockers.append("This title is mostly technical delivery; it needs proof it is open to sales backgrounds.")
+    if unproven and (CORE_SE_RE.search(title) or SE_SEAT_RE.search(title) or TECH_SALES_SEAT_RE.search(title)):
+        cap = min(cap, CAP_SE_UNPROVEN)
+        if raw >= HIGH_AT:
+            blockers.append("Sales and solutions engineer seats with no entry-level sign top out at medium: "
+                            "none of 34 such applications got a positive reply.")
     total = company_standing.effect(min(raw, cap), cap, stood.get("standing"))
     if cap_why and raw >= HIGH_AT:
         blockers.append(cap_why)

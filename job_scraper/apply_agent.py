@@ -46,6 +46,7 @@ import apply_answers  # noqa: E402
 import apply_forms  # noqa: E402
 import daily_digest  # noqa: E402
 import mail_codes  # noqa: E402
+import resume_tailor  # noqa: E402
 import telegram_notify  # noqa: E402
 import workday  # noqa: E402
 from state_store import StateError, load_state  # noqa: E402
@@ -157,6 +158,37 @@ def auto_apply_ok(job, fits=("high", "medium"), medium=None):
         return medium == "all"
     import scoring
     return bool(job.get("entry_evidence")) or bool(scoring.ENTRY_TITLE_RE.search(job.get("title") or ""))
+
+
+# Where the agent sends applications (Adam, 2026-12-10). Of 129 AI applications none got a positive reply; his 6
+# came from employers' own sites. A job known only through a job board (pipeline.AGGREGATOR_HOSTS) with no
+# employer link found is left on the daily list: those pages gave most of the robot checks and "no form" stops.
+# A posting older than FRESH_POSTING_DAYS, or one with no date first found more than FRESH_FOUND_DAYS ago, is
+# also left: early applicants are the ones read.
+FRESH_POSTING_DAYS = 5
+FRESH_FOUND_DAYS = 2
+
+
+def _days_old(value, today):
+    try:
+        return (today - date.fromisoformat(str(value)[:10])).days
+    except ValueError:
+        return None
+
+
+def not_queued_reason(job, today=None):
+    """Why a fit job is not sent to the agent: a board-only link or a stale posting. None when it may be queued."""
+    import pipeline
+    today = today or date.today()
+    if not job.get("apply_url") and pipeline._is_aggregator(job):
+        return "job board only, no employer link"
+    age = _days_old(job.get("date"), today) if job.get("date") else None
+    if age is not None:
+        return f"posted {age} days ago" if age > FRESH_POSTING_DAYS else None
+    found = _days_old(job.get("found_on"), today) if job.get("found_on") else None
+    if found is not None and found > FRESH_FOUND_DAYS:
+        return f"no posting date, found {found} days ago"
+    return None
 
 
 def password_meets_rules(pw):
@@ -558,7 +590,7 @@ class Agent:
         added = []
         for j in candidates:
             url = daily_digest.apply_link(j)
-            if not url or not auto_apply_ok(j, fits, medium):
+            if not url or not auto_apply_ok(j, fits, medium) or not_queued_reason(j):
                 continue
             jid = job_id(url)
             identity = daily_digest.pipeline_dedupe_key(j)
@@ -1259,9 +1291,23 @@ class Agent:
         """
         profile = dict(self.profile or apply_answers.load_profile())
         if choose or not job.get("resume_pdf"):
-            job["resume_pdf"] = apply_answers.resume_for(job, profile)
+            base = apply_answers.resume_for(job, profile)
+            job["resume_base"] = base
+            job["resume_pdf"] = self.tailored_resume(job, base, profile)
         profile["resume_pdf"] = job["resume_pdf"]
         return profile
+
+    def tailored_resume(self, job, base, profile):
+        """A copy of the base resume ordered for this posting (`resume_tailor`), else the base. TAILOR_RESUME=0 in
+        .env turns it off. Never stops an application: any failure uploads the base PDF."""
+        if not base or not resume_tailor.enabled(setting("TAILOR_RESUME", "1")):
+            return base
+        try:
+            pdf, note = resume_tailor.tailor(job, base, run=self.runner, profile=profile)
+        except Exception as exc:  # noqa: BLE001
+            pdf, note = base, f"base kept: {exc}"[:200]
+        job["resume_note"] = note
+        return pdf
 
     def stop_if_applied(self, job, entries=None):
         """Refresh receipts even for jobs queued before an external application."""
@@ -1627,7 +1673,15 @@ def release_lock(path=None):
 def candidates(day=None):
     store = daily_digest.load_store()
     jobs = daily_digest.fit_jobs(daily_digest.jobs_found_on(store, day or date.today().isoformat()))
-    return sorted(jobs, key=telegram_notify._rank)
+    return sorted(jobs, key=candidate_rank)
+
+
+def candidate_rank(job):
+    """Grade first, then the newest posting, then the score (2026-12-10: fresh postings before older ones)."""
+    fit, score = telegram_notify._rank(job)
+    posted = str(job.get("date") or job.get("found_on") or "")[:10]
+    newest = -date.fromisoformat(posted).toordinal() if re.match(r"\d{4}-\d\d-\d\d$", posted) else 0
+    return (fit, newest, score)
 
 
 def selftest(tg, wait=180):
