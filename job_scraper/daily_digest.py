@@ -930,7 +930,8 @@ GAP_WORDS = re.compile(r"unresolved required questions|incomplete application fo
                        r"which the agent cannot fill|could not read the form|chrome could not finish|something broke|resume pdf is missing|"
                        r"declined a required checkbox|form changed after|could not fill a required|submit stopped|could not open chrome|lost track of the chrome|"
                        r"chrome window was closed|no confirmation within|stopped waiting|agent stopped while submitting|site did not accept|site stopped it|"
-                       r"needs a human step|only you can give|workday did not accept|could not open the page", re.I)
+                       r"needs a human step|only you can give|workday did not accept|could not open the page|"
+                       r"no application form found", re.I)  # a gap in the reader, never a rule (decisions.md, 2026-10-29)
 CLOSED_WORDS = re.compile(r"(posting|job|position|role|page)[^.]{0,30}(closed|gone|no longer|filled|expired|not found)|closed or gone|"
                           r"no longer (available|open|accepting|exists)|\bgpa\b|move on from the job|\bskipped\b|404|role requires living", re.I)
 BLOCKED_WORDS = re.compile(r"robot|captcha|cloudflare|\bbot\b|log ?in|sign[- ]in|account|verification code|email code|security code|assessment|video|"

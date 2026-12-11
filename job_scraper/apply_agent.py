@@ -116,6 +116,23 @@ def robot_walled(url, entries, today=None):
     return host if age < ROBOT_RUN_DAYS else ""
 
 
+BOARD_STOP = re.compile(r"robot check|captcha|no application form found|account or login required|board's own sign-in", re.I)
+
+
+def stopped_on_board(entry):
+    """True for a job that stopped on a job board's own page (robot check, sign-in, no form) and never reached
+    the employer's. Such a job is tried once more when the employer's own apply page is found (2026-12-10)."""
+    import pipeline
+    return (entry.get("status") in ("attempted", "handed_off") and pipeline._is_aggregator(entry)
+            and bool(BOARD_STOP.search(entry.get("reason") or "")))
+
+
+def pipeline_is_board(url):
+    """True when the link is a job board's repost, not the employer's own page."""
+    import pipeline
+    return pipeline._is_aggregator({"url": url})
+
+
 def apply_medium():
     """Which Medium jobs the agent tries: "entry" (the default), "all" or "none". APPLY_MEDIUM in .env."""
     value = str(setting("APPLY_MEDIUM", "entry")).strip().lower()
@@ -524,12 +541,14 @@ class Agent:
         medium = apply_medium()
         entries = self.log_entries()
         applied = {daily_digest._key(e.get("url")) for e in entries.values() if not unfilled_reason(e.get("reason"))}
-        handled, uncertain_roles, applied_roles = set(), set(), set()
+        handled, uncertain_roles, applied_roles, board_stopped = set(), set(), set(), set()
         for known in list(entries.values()) + list(self.jobs.values()):
             if unfilled_reason(known.get("reason")):
                 continue
             identity = daily_digest.pipeline_dedupe_key(known)
-            if identity is not None:
+            if identity is not None and stopped_on_board(known):
+                board_stopped.add(identity)  # handled only for another board link; the employer's own is still tried
+            elif identity is not None:
                 handled.add(identity)
                 if known.get("status") == "applied":
                     applied_roles.add(identity[:2])
@@ -548,7 +567,8 @@ class Agent:
                 continue
             if (jid in self.jobs or daily_digest._key(url) in applied
                     or identity is not None and (identity in handled or identity[:2] in uncertain_roles
-                                                 or identity[:2] in applied_roles)):
+                                                 or identity[:2] in applied_roles
+                                                 or identity in board_stopped and pipeline_is_board(url))):
                 continue
             ats = self.forms.detect_ats(url)
             if not ats and "gh_jid=" in url:

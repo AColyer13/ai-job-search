@@ -467,6 +467,34 @@ def test_queue_tries_every_fit_job_whatever_the_link_and_skips_known_and_applied
     assert agent.queue(cands, limit=5, fits=("high",)) == []
 
 
+def test_a_job_stopped_on_a_job_board_is_tried_again_on_the_employers_own_page(env):
+    agent, *_ = make_agent(env, BASIC)
+    agent.jobs.clear()
+    board = "https://himalayas.app/companies/acme/jobs/sales-engineer"
+    env.entries["k"] = {"url": board, "title": "Sales Engineer", "company": "Acme", "location": "Remote (United States)",
+                        "status": "attempted", "reason": "a robot check (Cloudflare or similar) blocked the page; "
+                                                         "the agent does not get around robot checks"}
+    job = {"url": board, "title": "Sales Engineer", "company": "Acme", "location": "Remote (United States)", "fit": "high"}
+    assert agent.queue([job], limit=5, fits=("high",)) == []  # the same board page is not opened again
+    other_board = dict(job, url="https://www.jobleads.com/us/job/sales-engineer--acme--abc")
+    assert agent.queue([other_board], limit=5, fits=("high",)) == []  # nor another board's repost of it
+    own = dict(job, apply_url="https://job-boards.greenhouse.io/acme/jobs/123")
+    added = agent.queue([own], limit=5, fits=("high",))
+    assert [j["url"] for j in added] == ["https://job-boards.greenhouse.io/acme/jobs/123"]
+    assert agent.queue([own], limit=5, fits=("high",)) == []  # and only once
+
+
+def test_a_job_that_failed_on_the_employers_own_page_is_not_queued_again(env):
+    agent, *_ = make_agent(env, BASIC)
+    agent.jobs.clear()
+    env.entries["k"] = {"url": "https://job-boards.greenhouse.io/acme/jobs/123", "title": "Sales Engineer",
+                        "company": "Acme", "status": "attempted",
+                        "reason": "a robot check (Cloudflare or similar) blocked the page"}
+    job = {"url": "https://www.linkedin.com/jobs/view/1", "apply_url": "https://job-boards.greenhouse.io/acme/jobs/124",
+           "title": "Sales Engineer", "company": "Acme", "fit": "high"}
+    assert agent.queue([job], limit=5, fits=("high",)) == []
+
+
 def test_lock_blocks_a_second_agent_even_when_heartbeat_is_stale(tmp_path):
     lock = tmp_path / "x.lock"
     assert apply_agent.acquire_lock(lock) is True
