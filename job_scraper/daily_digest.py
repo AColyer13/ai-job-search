@@ -901,9 +901,8 @@ def result_entries():
         return {}
 
 
-def result_mark(job, entries):
-    """(mark, text) for a job the applied log knows: a green check when it was applied for, a red X when the AI could not.
-    None for a job nobody has tried yet."""
+def log_entry(job, entries):
+    """The applied log's entry for this job, by either link or by the same company, title and place. None if untried."""
     entry = entries.get(_key(apply_link(job))) or entries.get(_key(job.get("url")))
     if entry is None:
         want = pipeline_dedupe_key(job)
@@ -911,8 +910,14 @@ def result_mark(job, entries):
             for other in entries.values():
                 probe = {k: other.get(k) for k in ("title", "company", "location", "work_mode")}
                 if pipeline_dedupe_key(probe) == want:
-                    entry = other
-                    break
+                    return other
+    return entry
+
+
+def result_mark(job, entries):
+    """(mark, text) for a job the applied log knows: a green check when it was applied for, a red X when the AI could not.
+    None for a job nobody has tried yet."""
+    entry = log_entry(job, entries)
     if entry is None:
         return None
     if entry.get("status") == "applied":
@@ -1379,7 +1384,7 @@ def main():
         write_backfill_files(store)
     print(dated)
     print(latest)
-    # No Telegram message here (Adam, 2026-11-08): the job summary goes out only at 8:30, 11:30, 2:30 and 4:35
+    # No Telegram message here (Adam, 2026-11-08): the two wrap-ups go out only at 8:00 and 4:00
     # from its own scheduled task ("Adam job alerts", run_telegram_digest.cmd), not after every search.
     _start_apply_agent()
     return 0

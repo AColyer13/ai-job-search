@@ -543,7 +543,7 @@ class Agent:
 
     def say(self, text, buttons=None):
         # Automatic notices (applied, could not finish, queued, tracking problem) wait in an outbox and go out as one
-        # summary at the next job digest (8:30, 11:30, 2:30, 4:35). Replies to Adam's own messages and anything with buttons go at once.
+        # summary in the next wrap-up (8:00 and 4:00). Replies to Adam's own messages and anything with buttons go at once.
         if self.batch_notices and not buttons and not self._interactive:
             try:
                 telegram_notify.queue_notice(text)

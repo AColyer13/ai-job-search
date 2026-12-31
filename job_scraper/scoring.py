@@ -168,7 +168,7 @@ _SOFTWARE_DESC_RE = re.compile(
 # A vertical he has no background in. The software is a side note; the domain is the job.
 VERTICAL_TITLE_RE = re.compile(
     r"\b(payroll|ehr|emr|rcm|hcm|accounting|tax|workday|servicenow|netsuite|hubspot|paylocity|"
-    r"viewpoint|pos)\b",
+    r"viewpoint|pos|plm|teamcenter|pbm|pharmacy benefits?)\b",
     re.I,
 )
 # Offensive-security work: a different field even when the title says Solutions Engineer.
@@ -449,7 +449,7 @@ STAFFING_COMPANY_RE = re.compile(
     r"\b(staffing|recruit(?:ing|ment|ers)?|talent|placement|pavago|programmers\.io|"
     r"jobgether|lensa|snatch up|dice|hays|robert half|insight global|teksystems|randstad|"
     r"kforce|apex systems|cybercoders|higher-people|supersourcing|true talent|my recruiter|"
-    r"tds global|human resource|wfhquillen|dev10|geniusee)\b",
+    r"tds global|human resource|wfhquillen|dev10|geniusee|emonics)\b",
     re.I,
 )
 # Posting text that rules a job out, however well the title fits.
@@ -948,6 +948,9 @@ def requires_clearance(text):
     return False
 
 
+_HANDS_ON_RE = re.compile(r"\s*(?:administering|administrating|configuring|programming|developing software|deploying)\b", re.I)
+
+
 def years_required(text):
     """Largest required years of (sales, technical, unknown) experience.
 
@@ -979,7 +982,8 @@ def years_required(text):
             ctx = re.split(r"\d+\s*\+?\s*(?:years?|yrs?)", ctx, maxsplit=1)[0]
             # Look at the clause after the number plus the start of the sentence.
             window = ctx + " " + line[:80]
-            is_tech = bool(_TECH_CTX.search(ctx))
+            # "4+ years administering Teamcenter" is hands-on work with a product, not sales history.
+            is_tech = bool(_TECH_CTX.search(ctx) or _HANDS_ON_RE.match(ctx))
             is_sales = bool(_SALES_CTX.search(ctx))
             if is_tech and not is_sales:
                 tech = max(tech, n)
@@ -1333,7 +1337,7 @@ def score(job):
         blockers.append("The role is engineering sales for hardware, factory, or trade equipment, which needs expertise you do not have.")
         return result(_LOW)
     if VERTICAL_TITLE_RE.search(title):
-        blockers.append("The title is for a payroll, accounting, health-records, or platform-admin specialty you have not worked in.")
+        blockers.append("The title is for a payroll, accounting, health-records, pharmacy-benefit, or platform-admin specialty you have not worked in.")
         return result(_LOW)
     if MANAGER_RE.search(title) and not ACCOUNT_MANAGER_RE.search(title):
         blockers.append("The title is a manager role.")

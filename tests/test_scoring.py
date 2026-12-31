@@ -718,3 +718,14 @@ class FoundInTodaysAudit(unittest.TestCase):
     def test_adhesives_sales_is_a_trade_product_and_cannot_be_high(self):
         text = "You sell adhesives and bonding systems to manufacturers. " + BODY
         self.assertEqual(grade("Technical Sales Representative - Adhesives & Bonding", description=text), "medium")
+
+
+def test_hands_on_product_years_are_not_counted_as_sales_history():
+    sales, tech, other, _pref = scoring.years_required("4+ years administering Teamcenter in a production environment.")
+    assert (sales, tech, other) == (0, 4, 0)
+
+
+def test_misses_from_the_2026_12_30_list():
+    assert scoring.VERTICAL_TITLE_RE.search("PLM Solutions Engineer")
+    assert scoring.VERTICAL_TITLE_RE.search("Business Solutions Consultant, Pharmacy Benefit Management")
+    assert scoring.STAFFING_COMPANY_RE.search("Emonics LLC")

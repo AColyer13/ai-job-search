@@ -1,6 +1,7 @@
 """Telegram job notifications. No network: send is replaced by a list."""
 import sys
 import json
+from datetime import datetime
 from pathlib import Path
 
 
@@ -16,12 +17,13 @@ def test_poll_preserves_authorized_reply_context_before_advancing_offset(tmp_pat
     assert json.loads(offset.read_text()) == 9
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "job_scraper"))
+import daily_digest  # noqa: E402
 import telegram_notify  # noqa: E402
 
 
 def job(n, fit="high", score=80, **extra):
     row = {
-        "found_on": "2026-10-28", "fit": fit, "fit_score": score, "title": f"Engineer {n}",
+        "found_on": "2026-10-28", "found_at": "10:00", "fit": fit,"fit_score": score, "title": f"Engineer {n}",
         "company": f"Co{n}", "location": "Remote", "url": f"https://example.com/jobs/{n}",
         "description": "x" * 400, "body_status": "opened", "verified": True, "disqualified": False,
     }
@@ -53,34 +55,71 @@ def test_save_env_value_replaces_existing_line(tmp_path):
     assert env_file.read_text(encoding="utf-8").splitlines() == ["TELEGRAM_BOT_TOKEN=abc", "TELEGRAM_CHAT_ID=99"]
 
 
-def test_pending_skips_sent_applied_and_other_days_best_first():
+MORNING = datetime(2026, 10, 29, 8, 0)
+AFTERNOON = datetime(2026, 10, 29, 16, 0)
+ENV = {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}
+
+
+def test_each_wrap_up_covers_only_the_time_since_the_last_one():
     store = {
-        "a": job(1, fit="medium", score=50),
-        "b": job(2, fit="high", score=90),
-        "c": job(3),
-        "d": job(4),
-        "e": job(5, found_on="2026-10-27"),
+        "a": job(1, found_on="2026-10-28", found_at="14:00"),  # already covered yesterday afternoon
+        "b": job(2, found_on="2026-10-28", found_at="18:05"),
+        "c": job(3, found_on="2026-10-29", found_at="06:04"),
+        "d": job(4, found_on="2026-10-29", found_at="10:02"),
     }
-    out = telegram_notify.pending_jobs(
-        store, "2026-10-28", sent={"https://example.com/jobs/3"}, applied_urls=["https://example.com/jobs/4"],
-    )
-    assert [j["title"] for j in out] == ["Engineer 2", "Engineer 1"]
+    morning = telegram_notify.window_jobs({k: store[k] for k in "abc"}, MORNING)
+    assert sorted(j["title"] for j in morning) == ["Engineer 2", "Engineer 3"]
+    assert [j["title"] for j in telegram_notify.window_jobs(store, AFTERNOON)] == ["Engineer 4"]
 
 
-def test_the_morning_summary_picks_up_last_nights_jobs_but_not_older():
-    # The evening search runs after the 4:35 summary; its jobs go out at 8:30 the next day.
-    store = {"a": job(1, found_on="2026-10-28"), "b": job(2, found_on="2026-10-27"),
-             "c": job(3, found_on="2026-10-26")}
-    out = telegram_notify.pending_jobs(store, "2026-10-28", sent=set(), back=1)
-    assert sorted(j["title"] for j in out) == ["Engineer 1", "Engineer 2"]
+def test_top_five_puts_resume_fit_first_one_per_company():
+    store = {
+        "a": job(1, score=95, minimums="stretch"),
+        "b": job(2, score=75, minimums="yes"),
+        "c": job(3, score=72, minimums="yes", entry_evidence=True),
+        "d": job(4, fit="medium", score=69, minimums="yes"),
+        "e": job(5, score=71, minimums="yes", company="Co2"),
+        **{str(n): job(n, fit="medium", score=50, minimums="stretch") for n in range(6, 12)},
+    }
+    top = telegram_notify.top_jobs(telegram_notify.window_jobs(store, datetime(2026, 10, 28, 16, 0)))
+    assert [j["title"] for j in top][:4] == ["Engineer 3", "Engineer 2", "Engineer 1", "Engineer 4"]
+    assert len(top) == 5 and len({j["company"] for j in top}) == 5
 
 
-def test_a_search_run_sends_nothing_to_telegram():
-    # Adam, 2026-11-08: job messages go out only at the four summary times, never after a search.
-    import inspect
-    import daily_digest
-    assert "notify_new_jobs" not in inspect.getsource(daily_digest)
-    assert telegram_notify.DIGEST_TIMES == ("08:30", "11:30", "14:30", "16:35")
+def test_applied_closed_sent_and_old_postings_are_left_out_but_blocked_ones_stay():
+    store = {str(n): job(n) for n in range(1, 6)}
+    store["5"]["date"] = "2026-10-01"
+    entries = {
+        daily_digest._key(store["1"]["url"]): {"status": "applied"},
+        daily_digest._key(store["2"]["url"]): {"status": "attempted", "reason": "The posting is closed."},
+        daily_digest._key(store["3"]["url"]): {"status": "attempted", "reason": "A robot check blocks this application."},
+    }
+    out = telegram_notify.window_jobs(store, datetime(2026, 10, 28, 16, 0), {store["4"]["url"]}, entries)
+    assert [j["title"] for j in out] == ["Engineer 3"]
+    assert telegram_notify.handling_label(out[0], entries[daily_digest._key(out[0]["url"])]) == \
+        "🖐 Apply by hand: the AI was blocked"
+
+
+def test_a_wrap_up_is_one_message_even_when_everything_is_long():
+    jobs = [job(i, title=f"<i>Dev {i}</i> & more " + "y" * 400, company=f"C{i}" + "z" * 300,
+                location="w" * 300, minimums="stretch", minimums_note="n" * 500) for i in range(5)]
+    notices = [f"🎉 <b>Applied:</b> ○ <b>undecided</b>\n<b>{'t' * 300}{i}</b> · Acme\nSaved." for i in range(40)]
+    message = telegram_notify.build_wrap_up(jobs, 12, notices, MORNING)
+    assert len(message) <= telegram_notify.MESSAGE_LIMIT
+    assert "<i>" not in message and "&lt;i&gt;Dev 0" in message
+    assert "Top 5 for your resume, from 12 new jobs since 4 PM yesterday" in message
+    assert "AI applied to 40" in message and "and 35 more" in message
+
+
+def test_agent_notices_become_a_short_count():
+    notices = [
+        "🤖 <b>I'm trying 2 applications.</b>",
+        "🤖 <b>Could not finish:</b> ○ <b>undecided</b>\n<b>Dev</b> · Acme\nrobot check",
+        "🤖 <b>Could not finish:</b> ○ <b>undecided</b>\n<b>Dev</b> · Acme\nrobot check",
+        "🎉 <b>Applied:</b> ○ <b>undecided</b>\n<b>Sales Engineer</b> · Initech\nSaved in your log.",
+    ]
+    assert telegram_notify.agent_summary(notices).splitlines() == [
+        "🎉 AI applied to 1:", "• Sales Engineer · Initech", "🖐 1 it could not finish (marked in daily/latest.docx)"]
 
 
 def test_digest_rereads_a_store_caught_mid_write(monkeypatch):
@@ -98,29 +137,19 @@ def test_digest_rereads_a_store_caught_mid_write(monkeypatch):
     assert telegram_notify.load_store_settled() == {"a": job(1)}
 
 
-def test_messages_stay_under_telegram_limit_and_escape_html():
-    jobs = [job(i, title=f"<i>Dev {i}</i> & more " + "y" * 400) for i in range(12)]
-    messages = telegram_notify.build_messages(jobs, "2026-10-28")
-    assert len(messages) > 1
-    assert all(len(m) <= telegram_notify.MESSAGE_LIMIT for m in messages)
-    assert "<i>" not in messages[0]
-    assert "&lt;i&gt;Dev 0" in messages[0]
-    assert "&amp; more" in messages[0]
-
-
-def test_notify_sends_once_then_remembers(tmp_path, monkeypatch):
+def test_wrap_up_sends_one_message_and_does_not_repeat_a_job(tmp_path, monkeypatch):
     monkeypatch.setattr(telegram_notify, "SENT_PATH", tmp_path / "sent.json")
-    import applied_log
-    monkeypatch.setattr(applied_log, "load_log", lambda path=None: {})
+    monkeypatch.setattr(daily_digest, "result_entries", lambda: {})
+    telegram_notify.queue_notice("🎉 <b>Applied:</b> ○ <b>undecided</b>\n<b>Dev</b> · Acme\nSaved.")
     store = {"a": job(1), "b": job(2)}
-    env = {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}
     sent = []
-    assert telegram_notify.notify_new_jobs(
-        store, "2026-10-28", env, send=lambda m, e: sent.append(m), company_check=lambda company: None,
-    ) == 2
-    assert len(sent) == 1
-    assert telegram_notify.notify_new_jobs(store, "2026-10-28", env, send=lambda m, e: sent.append(m)) == 0
-    assert len(sent) == 1
+    args = dict(now=datetime(2026, 10, 28, 16, 0), env=ENV, send=lambda m, e: sent.append(m),
+                company_check=lambda company: None)
+    assert telegram_notify.send_wrap_up(store, **args) == 2
+    assert len(sent) == 1 and "Dev · Acme" in sent[0]
+    # Nothing left: the slot still gets its one message, with no job or notice repeated.
+    assert telegram_notify.send_wrap_up(store, **args) == 0
+    assert len(sent) == 2 and "No new jobs" in sent[1] and "Acme" not in sent[1]
 
 
 def test_a_long_poll_timeout_is_retried_as_a_short_poll(tmp_path, monkeypatch):
@@ -139,24 +168,11 @@ def test_a_long_poll_timeout_is_retried_as_a_short_poll(tmp_path, monkeypatch):
     assert events == [{"type": "text", "text": "Yes", "reply_to": None}]
 
 
-def test_notify_does_nothing_without_credentials(tmp_path, monkeypatch):
+def test_wrap_up_does_nothing_without_credentials(tmp_path, monkeypatch):
     monkeypatch.setattr(telegram_notify, "SENT_PATH", tmp_path / "sent.json")
     sent = []
-    assert telegram_notify.notify_new_jobs({"a": job(1)}, "2026-10-28", {}, send=lambda m, e: sent.append(m)) == 0
+    assert telegram_notify.send_wrap_up({"a": job(1)}, env={}, send=lambda m, e: sent.append(m)) == 0
     assert sent == []
-
-
-def test_notices_are_batched_into_one_summary_with_the_jobs(tmp_path):
-    outbox = tmp_path / "outbox.jsonl"
-    telegram_notify.queue_notice("Applied: A", path=outbox)
-    telegram_notify.queue_notice("Could not finish: B", path=outbox)
-    notices = telegram_notify.take_notices(path=outbox)
-    assert notices == ["Applied: A", "Could not finish: B"]
-    messages = telegram_notify.build_summary(notices, [], "2026-11-02")
-    assert len(messages) == 1
-    assert "Application updates (2)" in messages[0] and "Applied: A" in messages[0]
-    telegram_notify.done_notices(path=outbox)
-    assert telegram_notify.take_notices(path=outbox) == []
 
 
 def test_failed_send_keeps_notices_for_next_summary(tmp_path):

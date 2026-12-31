@@ -25,6 +25,7 @@ Dated rulings from Adam and the reasons behind the rules in `CLAUDE.md`. `CLAUDE
 - **2026-10-31** No human in the loop. The agent answers from the profile, the standing facts and a draft checked against the resume.
 - **2026-10-29** The link never decides what the AI can do; the page it opens does. Any site's emailed code works. Standing answers set. Every report says AI applied, Adam applied or Not applied. Two files, two jobs: the daily list shows a result mark, the applied list holds only applied jobs. Adam wants his email read to see where jobs stand.
 - **2026-10-28** Standing permission for the apply agent to run after each search and submit.
+- **2026-12-30** Telegram sends two wrap-ups only, at 8:00 and 4:00, each with the top five jobs for the resume from that stretch. Most applications hit a robot check, so Adam applies to those by hand. Replaces the 2026-11-08 times.
 
 ## The earlier text of CLAUDE.md
 

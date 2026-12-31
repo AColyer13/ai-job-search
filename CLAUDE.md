@@ -100,7 +100,7 @@ None.
 ## How it runs
 - **Search:** the Windows task "Adam daily job search" runs at 6, 8, 10, noon, 2, 4 and 6. Each run searches every source, grades the jobs and rewrites the daily list. The sources include large employers' own Workday career sites (`workday_boards` in `job_scraper/queries.json`), searched for entry, graduate, apprentice and program titles.
 - **Apply:** `python job_scraper/apply_agent.py listen` (started by `job_scraper/run_listener.cmd`, which restarts it) is the only process that writes `daily/apply_state.json`. It applies at any hour. Each search leaves `daily/apply_queue_request.json` for it. `APPLY_AGENT=0` in `.env` turns it off.
-- **Telegram:** automatic notices go out as one summary at 8:30, 11:30, 2:30 and 4:35 (Windows task "Adam job alerts"). Replies to Adam's own messages go at once. Commands: `/issues`, `/errors`, `/answers`, `/audit`, `/ask QUESTION`.
+- **Telegram:** two messages a day, a morning wrap-up at 8:00 and an afternoon wrap-up at 4:00 (Windows task "Adam job alerts"). Each is one message: the five jobs found since the last wrap-up that fit the resume best (High first, then those meeting the stated minimums, then entry-level), each marked for Adam to apply by hand or for the AI to try, then a short count of what the apply agent did. Replies to Adam's own messages go at once. Commands: `/issues`, `/errors`, `/answers`, `/audit`, `/ask QUESTION`.
 - **Gmail sync:** the Claude desktop task `gmail-apply-log-sync` runs at 7:00, 12:00 and 19:00. If it cannot finish, it runs `python job_scraper/gmail_sync_fallback.py` once.
 
 ## What the agent applies to
