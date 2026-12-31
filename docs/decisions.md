@@ -4,6 +4,14 @@ Dated rulings from Adam and the reasons behind the rules in `CLAUDE.md`. `CLAUDE
 
 ## Rulings by date
 
+- **2026-12-10** Reason for the rulings below: 129 confirmed AI applications, 0 positive replies (0 of 98 old enough to count); Adam's 119 hand applications, 6. Five of his seven interviews were large-company early-career programs on their own sites or Workday.
+- **2026-12-10** Per-job resume: the agent edits a copy of Adam's Word file (order of projects and skills, and the summary from resume facts only) and exports it. Nothing is added or removed; any failure uploads the base PDF.
+- **2026-12-10** Sales and solutions engineer seats are Medium unless the title or posting is entry-level (0 positive replies and 15 rejections from 34 such applications).
+- **2026-12-10** The agent applies only through the employer (no board-only links) and only to postings 5 days old or newer.
+- **2026-12-10** Employers' own Workday career sites are searched directly; program titles pass the title filter.
+- **2026-12-10** The 100-application / 10-reply gate is replaced by a per-group binomial test (40+ applications, under 5%).
+- **2026-12-10** Form answers answer the question asked, with at most two facts; no stock resume recital.
+- **2026-12-10** Adam: leave the Aug 2024 – Nov 2025 gap as it is, and add no quota figures to the resume.
 - **2026-11-30** Stay fully hands-off: no outreach step and nothing that asks Adam to act.
 - **2026-11-30** Two resumes: a sales-led layout of the same facts for sales engineer, solutions, pre-sales and technical sales titles. The PDF is used only after Adam approves the draft.
 - **2026-11-30** Medium jobs: Adam left this to the project. The agent applies to High jobs, and to Medium jobs only with entry-level evidence (`APPLY_MEDIUM`, default `entry`). Reason: 76 AI applications old enough to count had no positive reply, and six of the seven applications that reached an interview were entry-level, graduate or program seats.
@@ -17,10 +25,11 @@ Dated rulings from Adam and the reasons behind the rules in `CLAUDE.md`. `CLAUDE
 - **2026-10-31** No human in the loop. The agent answers from the profile, the standing facts and a draft checked against the resume.
 - **2026-10-29** The link never decides what the AI can do; the page it opens does. Any site's emailed code works. Standing answers set. Every report says AI applied, Adam applied or Not applied. Two files, two jobs: the daily list shows a result mark, the applied list holds only applied jobs. Adam wants his email read to see where jobs stand.
 - **2026-10-28** Standing permission for the apply agent to run after each search and submit.
+- **2026-12-30** Telegram sends two wrap-ups only, at 8:00 and 4:00, each with the top five jobs for the resume from that stretch. Most applications hit a robot check, so Adam applies to those by hand. Replaces the 2026-11-08 times.
 
 ## The earlier text of CLAUDE.md
 
-The sections below are the rules as they stood in `CLAUDE.md` on 2026-11-30, kept word for word so nothing is lost. Where they disagree with `CLAUDE.md`, `CLAUDE.md` is current. Known conflicts in this older text: it tells a session to hand jobs to Adam ("Adam has to apply by hand") although nobody is asked; it says the Python jobs have no mail login although `.env` holds one; it says the agent tailors the resume although one fixed PDF per role family is uploaded; and it names two different files as the canonical resume.
+The sections below are the rules as they stood in `CLAUDE.md` on 2026-11-30, kept word for word so nothing is lost. Where they disagree with `CLAUDE.md`, `CLAUDE.md` is current. Known conflicts in this older text: it tells a session to hand jobs to Adam ("Adam has to apply by hand") although nobody is asked; it says the Python jobs have no mail login although `.env` holds one; it says the agent tailors the resume, which was not true until 2026-12-10; and it names two different files as the canonical resume.
 
 ### Workflow for New Job Applications
 1. User provides a job posting (URL or text)

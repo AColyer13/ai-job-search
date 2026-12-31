@@ -1052,7 +1052,8 @@ def test_queue_retries_an_old_cannot_fill_recommendation_but_not_one_adam_chose(
     env.entries.update({
         "a": {"url": stale, "status": "recommended", "reason": "Applies on himalayas.app, which the agent cannot fill (it knows Greenhouse)."},
         "b": {"url": chosen, "status": "recommended", "reason": "I'll do it myself."}})
-    cands = [{"url": stale, "title": "A", "company": "A", "fit": "high"}, {"url": chosen, "title": "B", "company": "B", "fit": "high"}]
+    cands = [{"url": stale, "apply_url": stale, "title": "A", "company": "A", "fit": "high"},
+             {"url": chosen, "apply_url": chosen, "title": "B", "company": "B", "fit": "high"}]
     assert [j["title"] for j in agent.queue(cands)] == ["A"]
 
 
@@ -1254,3 +1255,17 @@ def test_a_workday_page_that_says_already_applied_is_logged_as_applied_not_as_a_
     assert job["status"] == "applied"
     assert env.logged and env.logged[0][0] == "applied"
     assert not seen, "the wizard was never run"
+
+
+def test_board_only_and_stale_jobs_are_not_queued():
+    from datetime import date
+    import apply_agent
+    today = date(2026, 12, 10)
+    board = {"url": "https://himalayas.app/jobs/x", "date": "2026-12-09"}
+    assert "job board" in apply_agent.not_queued_reason(board, today)
+    assert apply_agent.not_queued_reason({**board, "apply_url": "https://boards.greenhouse.io/a/jobs/1"}, today) is None
+    assert "posted 9 days" in apply_agent.not_queued_reason({"url": "https://acme.com/j", "date": "2026-12-01"}, today)
+    assert "found 3 days" in apply_agent.not_queued_reason({"url": "https://acme.com/j", "found_on": "2026-12-07"}, today)
+    newer = {"fit": "high", "fit_score": 70, "date": "2026-12-09"}
+    older = {"fit": "high", "fit_score": 90, "date": "2026-12-05"}
+    assert sorted([older, newer], key=apply_agent.candidate_rank)[0] is newer

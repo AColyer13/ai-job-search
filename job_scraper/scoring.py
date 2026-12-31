@@ -168,7 +168,7 @@ _SOFTWARE_DESC_RE = re.compile(
 # A vertical he has no background in. The software is a side note; the domain is the job.
 VERTICAL_TITLE_RE = re.compile(
     r"\b(payroll|ehr|emr|rcm|hcm|accounting|tax|workday|servicenow|netsuite|hubspot|paylocity|"
-    r"viewpoint|pos)\b",
+    r"viewpoint|pos|plm|teamcenter|pbm|pharmacy benefits?)\b",
     re.I,
 )
 # Offensive-security work: a different field even when the title says Solutions Engineer.
@@ -449,7 +449,7 @@ STAFFING_COMPANY_RE = re.compile(
     r"\b(staffing|recruit(?:ing|ment|ers)?|talent|placement|pavago|programmers\.io|"
     r"jobgether|lensa|snatch up|dice|hays|robert half|insight global|teksystems|randstad|"
     r"kforce|apex systems|cybercoders|higher-people|supersourcing|true talent|my recruiter|"
-    r"tds global|human resource|wfhquillen|dev10|geniusee)\b",
+    r"tds global|human resource|wfhquillen|dev10|geniusee|emonics)\b",
     re.I,
 )
 # Posting text that rules a job out, however well the title fits.
@@ -948,6 +948,9 @@ def requires_clearance(text):
     return False
 
 
+_HANDS_ON_RE = re.compile(r"\s*(?:administering|administrating|configuring|programming|developing software|deploying)\b", re.I)
+
+
 def years_required(text):
     """Largest required years of (sales, technical, unknown) experience.
 
@@ -979,7 +982,8 @@ def years_required(text):
             ctx = re.split(r"\d+\s*\+?\s*(?:years?|yrs?)", ctx, maxsplit=1)[0]
             # Look at the clause after the number plus the start of the sentence.
             window = ctx + " " + line[:80]
-            is_tech = bool(_TECH_CTX.search(ctx))
+            # "4+ years administering Teamcenter" is hands-on work with a product, not sales history.
+            is_tech = bool(_TECH_CTX.search(ctx) or _HANDS_ON_RE.match(ctx))
             is_sales = bool(_SALES_CTX.search(ctx))
             if is_tech and not is_sales:
                 tech = max(tech, n)
@@ -1011,6 +1015,12 @@ CAP_ADJACENT = 59     # account management, implementation, onboarding, customer
 CAP_QA = 55
 CAP_UNPROVEN = 69     # level, or openness to a sales background, is not shown in the posting
 CAP_OFF_DOMAIN = 64   # hardware or trade product, or a staffing firm in the middle
+# A sales or solutions engineer seat with no entry-level title or posting wording (2026-12-10, Adam): of 34
+# applications to such seats none got a positive reply and 15 were rejected. Associate, junior and program seats
+# keep their grade.
+CAP_SE_UNPROVEN = 69
+# The seats that cap covers. Wider than CORE_SE_RE: "Pre-Sales Systems Engineer", "Sales Solutions Engineer".
+SE_SEAT_RE = re.compile(r"\b(?:pre[-\s]?sales|presales|sales|solutions?)\s+(?:\w+\s+)?(?:engineer|architect)\b", re.I)
 
 # Roles he is aiming at.
 CORE_SE_RE = re.compile(
@@ -1327,7 +1337,7 @@ def score(job):
         blockers.append("The role is engineering sales for hardware, factory, or trade equipment, which needs expertise you do not have.")
         return result(_LOW)
     if VERTICAL_TITLE_RE.search(title):
-        blockers.append("The title is for a payroll, accounting, health-records, or platform-admin specialty you have not worked in.")
+        blockers.append("The title is for a payroll, accounting, health-records, pharmacy-benefit, or platform-admin specialty you have not worked in.")
         return result(_LOW)
     if MANAGER_RE.search(title) and not ACCOUNT_MANAGER_RE.search(title):
         blockers.append("The title is a manager role.")
@@ -1533,6 +1543,11 @@ def score(job):
     if technical_bridge and unproven:
         cap = min(cap, CAP_UNPROVEN)
         blockers.append("This title is mostly technical delivery; it needs proof it is open to sales backgrounds.")
+    if unproven and (CORE_SE_RE.search(title) or SE_SEAT_RE.search(title) or TECH_SALES_SEAT_RE.search(title)):
+        cap = min(cap, CAP_SE_UNPROVEN)
+        if raw >= HIGH_AT:
+            blockers.append("Sales and solutions engineer seats with no entry-level sign top out at medium: "
+                            "none of 34 such applications got a positive reply.")
     total = company_standing.effect(min(raw, cap), cap, stood.get("standing"))
     if cap_why and raw >= HIGH_AT:
         blockers.append(cap_why)

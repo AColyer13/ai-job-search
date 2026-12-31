@@ -57,6 +57,9 @@ def test_claude_strips_api_key_so_it_stays_on_the_subscription(monkeypatch):
     monkeypatch.setattr(agent_runner, "_run", fake_run)
     assert agent_runner.run_claude("the prompt", ".", 5, 1) == "OK"
     assert "ANTHROPIC_API_KEY" not in seen["env"]
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--model") + 1] == "claude-haiku-5-5"
+    assert cmd[cmd.index("--effort") + 1] == "medium"
     assert seen["stdin"] == "the prompt" and "-p" in seen["cmd"]
 
 
@@ -130,9 +133,9 @@ def test_antigravity_failures_raise(monkeypatch):
         agent_runner.run_antigravity("x" * (agent_runner.MAX_ARG_CHARS + 1), ".", 5, 1)
 
 
-def test_antigravity_is_second_in_the_default_chain_and_gemini_means_the_same(monkeypatch):
+def test_antigravity_is_last_in_the_default_chain_and_gemini_means_the_same(monkeypatch):
     monkeypatch.delenv("AGENT_PROVIDERS", raising=False)
-    assert [n for n, _ in agent_runner.provider_chain({})] == ["grok", "antigravity"]
+    assert [n for n, _ in agent_runner.provider_chain({})] == ["claude", "grok", "antigravity"]
     assert [n for n, _ in agent_runner.provider_chain({"AGENT_PROVIDERS": "claude,gemini"})] == ["claude", "antigravity"]
     chain = [("claude", failing("limit")), ("grok", failing("402")), ("antigravity", lambda *a, **k: "from agy")]
     result = agent_runner.run_agent("hi", providers=chain)
@@ -141,5 +144,5 @@ def test_antigravity_is_second_in_the_default_chain_and_gemini_means_the_same(mo
 
 def test_provider_chain_defaults_and_local_is_opt_in(monkeypatch):
     monkeypatch.delenv("AGENT_PROVIDERS", raising=False)
-    assert [n for n, _ in agent_runner.provider_chain({})] == ["grok", "antigravity"]
+    assert [n for n, _ in agent_runner.provider_chain({})] == ["claude", "grok", "antigravity"]
     assert [n for n, _ in agent_runner.provider_chain({"AGENT_PROVIDERS": "claude, grok, local"})] == ["claude", "grok", "local"]

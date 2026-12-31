@@ -84,6 +84,21 @@ Calabrio, Workiva, Seeq, Garmin under various slug guesses) and all 404'd —
 their real slugs, if they use one of these three platforms at all, aren't
 guessable from the company name.
 
+## Tier 6 — Employers' own Workday sites (the `workday_boards` source, 2026-12-10)
+
+Five of Adam's seven interviews came from large employers' early-career programs on their own career sites
+(IBM, Vanguard TLP, HPE Graduate, Smoothstack, Anthropic Fellows); none came from a job board. `src_workday_boards()`
+posts each query in `WORKDAY_QUERIES` (software engineer, associate, early career, new grad, graduate,
+technology program, apprentice) to the public search every Workday career site's own page uses,
+`https://HOST/wday/cxs/TENANT/SITE/jobs`, for every entry in `queries.json`'s `workday_boards` list. A row that
+says only "2 Locations" is opened (`posting_text.workday_detail`) so it can be placed in a location tier.
+Workday answers 429 when pressed, so the detail lookups run four at a time.
+
+Seeded with 37 sites, each answering the search when added: boards in `seen_jobs.json` with 3 or more High or
+Medium jobs, and large Twin Cities employers seen there (Medtronic, U.S. Bank, Ecolab, 3M, Thrivent, C.H. Robinson,
+SPS Commerce, Polaris, Xcel Energy, Pentair, Ameriprise). BMO, TD Bank, Wolters Kluwer and Thomson Reuters did not
+answer and were left out. A full run reads about 1,200 titled rows in under a minute.
+
 ## Rejected
 
 - **Scraping Indeed / ZipRecruiter / Glassdoor directly** — no public API, scraping violates their terms and they block bots. Use JSearch (Tier 3) instead. Wellfound, Built In, Adzuna, WhatJobs and startup.jobs arrive through FreeHire.

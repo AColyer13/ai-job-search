@@ -100,7 +100,7 @@ def test_fit_low_when_clearance_required():
 
 def test_fit_sales_years_inside_resume_is_high():
     desc = _BODY + "3+ years of sales experience. Bachelor's degree."
-    assert pipeline.fit("Solutions Engineer", description=desc) == "high"
+    assert pipeline.fit("Associate Solutions Engineer", description=desc) == "high"
 
 
 def test_fit_required_five_sales_years_is_qualified():
@@ -120,7 +120,7 @@ def test_fit_five_required_sales_years_is_a_stretch_never_high():
 
 def test_fit_four_required_sales_years_is_fine():
     import scoring
-    job = {"title": "Sales Engineer", "description": _BODY + "4+ years of sales experience required."}
+    job = {"title": "Junior Sales Engineer", "description": _BODY + "4+ years of sales experience required."}
     assert scoring.score(job)["grade"] == "high"
 
 
@@ -130,7 +130,7 @@ def test_preferred_years_under_heading_do_not_disqualify():
         "\nRequirements:\n3+ years of sales experience\n"
         "\nPreferred Qualifications:\n7+ years of sales experience\nExperience with Salesforce\n"
     )
-    out = scoring.score({"title": "Solutions Consultant", "description": desc})
+    out = scoring.score({"title": "Associate Solutions Consultant", "description": desc})
     assert out["grade"] == "high" and not out["disqualified"]
     assert any("preferred, not required" in r for r in out["reasons"])
 
@@ -1207,27 +1207,27 @@ def test_generic_us_remote_keeps_state_names_and_drops_canada():
 
 def test_required_language_negation_and_clearance_wording():
     import scoring
-    java = scoring.score({"title": "Sales Engineer", "description": _BODY + "Rust is required."})
+    java = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "Rust is required."})
     assert java["disqualified"]
-    skills = scoring.score({"title": "Sales Engineer", "description": _BODY + "Required skills: Scala and Spring."})
+    skills = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "Required skills: Scala and Spring."})
     assert skills["disqualified"]
-    no_java = scoring.score({"title": "Sales Engineer", "description": _BODY + "No Rust experience required."})
+    no_java = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "No Rust experience required."})
     assert no_java["grade"] == "high" and not no_java["disqualified"]
-    no_clear = scoring.score({"title": "Sales Engineer", "description": _BODY + "We do not require a security clearance."})
+    no_clear = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "We do not require a security clearance."})
     assert no_clear["grade"] == "high" and not no_clear["disqualified"]
-    active = scoring.score({"title": "Sales Engineer", "description": _BODY + "Must hold an active security clearance."})
+    active = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "Must hold an active security clearance."})
     assert active["disqualified"]
-    willing = scoring.score({"title": "Sales Engineer", "description": _BODY + "Willing to obtain a security clearance."})
+    willing = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "Willing to obtain a security clearance."})
     assert willing["grade"] == "high" and not willing["disqualified"]
-    citizen = scoring.score({"title": "Sales Engineer", "description": _BODY + "U.S. citizenship is required."})
+    citizen = scoring.score({"title": "Junior Sales Engineer", "description": _BODY + "U.S. citizenship is required."})
     assert citizen["grade"] == "high" and not citizen["disqualified"]
     business = scoring.score({
-        "title": "Sales Engineer",
+        "title": "Junior Sales Engineer",
         "description": _BODY + "Bachelor's degree in Computer Science required to support our business.",
     })
     assert business["disqualified"]
     listed = scoring.score({
-        "title": "Sales Engineer",
+        "title": "Junior Sales Engineer",
         "description": _BODY + "Bachelor's degree in Computer Science, business, or equivalent.",
     })
     assert listed["grade"] == "high" and not listed["disqualified"]
@@ -1482,3 +1482,46 @@ def test_enrich_refetches_a_long_shell(monkeypatch):
     posting_text.enrich([shell, opened])
     assert calls == ["https://example.com/s"]
     assert shell["body_status"] == "opened"
+
+
+def test_lever_dates_and_junk_hosts():
+    import pipeline
+    assert pipeline._epoch_ms_date(1765324800000) == "2025-12-10"
+    assert pipeline._epoch_ms_date(None) == ""
+    assert pipeline.is_junk({"url": "https://us.trabajo.org/job-1"}, ("trabajo.org",))
+
+
+def test_program_titles_survive_the_title_filter():
+    import pipeline
+    assert pipeline._keep_title("Technology Leadership Program - Application Development (TX)")
+    assert not pipeline._keep_title("Retail Store Associate")
+
+
+def test_workday_boards_search_every_board_and_place_several_locations(tmp_path, monkeypatch):
+    import json
+    from datetime import date, timedelta
+    import pipeline
+    q = tmp_path / "queries.json"
+    q.write_text(json.dumps({"workday_boards": [{"name": "Vanguard", "host": "v.wd5.myworkdayjobs.com", "site": "ext"}]}))
+    monkeypatch.setattr(pipeline, "QUERIES_PATH", q)
+    rows = [{"title": "Technology Leadership Program (TX)", "url": "https://v.wd5.myworkdayjobs.com/ext/job/a_1",
+             "location": "2 Locations", "posted": "Posted 3 Days Ago"},
+            {"title": "Store Associate", "url": "https://v.wd5.myworkdayjobs.com/ext/job/b_2",
+             "location": "Malvern, PA", "posted": "Posted Today"}]
+    detail = {"location": "Dallas, TX", "additionalLocations": ["Remote, US"], "jobDescription": "<p>Build things.</p>"}
+    jobs = pipeline.src_workday_boards(search=lambda host, site, text: rows, detail=lambda url: detail)
+    assert len(jobs) == 1  # one job, though every query returned it; the store associate is not a tech title
+    j = jobs[0]
+    assert j["company"] == "Vanguard" and j["location"] == "Dallas, TX; Remote, US" and j["work_mode"] == "remote"
+    assert j["description"] == "Build things." and j["date"] == (date.today() - timedelta(days=3)).isoformat()
+
+
+def test_workday_boards_fail_loudly_when_no_board_answers(tmp_path, monkeypatch):
+    import json
+    import pytest
+    import pipeline
+    q = tmp_path / "queries.json"
+    q.write_text(json.dumps({"workday_boards": [{"name": "X", "host": "x.wd1.myworkdayjobs.com", "site": "s"}]}))
+    monkeypatch.setattr(pipeline, "QUERIES_PATH", q)
+    with pytest.raises(RuntimeError):
+        pipeline.src_workday_boards(search=lambda *a: [], detail=lambda u: {})

@@ -16,3 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "job_scraper"))
 def own_notice_outbox(tmp_path, monkeypatch):
     import telegram_notify
     monkeypatch.setattr(telegram_notify, "OUTBOX_PATH", tmp_path / "telegram_outbox.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def no_resume_tailoring(monkeypatch):
+    """Tests never start Word or a model to tailor a resume: the agent uploads the base PDF.
+    tests/test_resume_tailor.py exercises the real function with a fake export."""
+    import resume_tailor
+    monkeypatch.setattr(resume_tailor, "tailor", lambda job, base, **kw: (base, "tests: not tailored"))

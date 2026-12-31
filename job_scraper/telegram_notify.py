@@ -1,13 +1,15 @@
-"""Send new high and medium fit jobs to Adam on Telegram.
+"""Two job wrap-ups a day on Telegram: a morning one and an afternoon one.
 
     python job_scraper/telegram_notify.py setup     find your chat id (message the bot first) and save it to .env
     python job_scraper/telegram_notify.py setup --wait 180   listen for up to 180 seconds for your message
     python job_scraper/telegram_notify.py test      send a test message
-    python job_scraper/telegram_notify.py digest    send today's new fit jobs that were not sent before
+    python job_scraper/telegram_notify.py digest    send the wrap-up now
+    python job_scraper/telegram_notify.py preview   print the wrap-up without sending it or marking anything
 
 The searches send nothing. The Windows task "Adam job alerts" runs `run_telegram_digest.cmd` (this file's
-`digest`) at DIGEST_TIMES only, Adam's choice on 2026-11-08, so the new jobs and the queued application updates
-arrive as one summary at those four times and never in between.
+`digest`) at DIGEST_TIMES only (Adam, 2026-12-30). Each run sends exactly one message: the five jobs found since
+the last wrap-up that fit his resume best, then a short count of what the apply agent did. Most sites stop the
+agent with a robot check, so each job says whether he has to apply by hand.
 
 The bot token and chat id live in .env at the repo root (gitignored). Environment variables of the
 same name only fill in what the file leaves out. The bot only ever writes to the one saved chat id. It reads nothing but
@@ -22,7 +24,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -33,8 +36,10 @@ ENV_PATH = daily_digest.ROOT / ".env"
 SENT_PATH = daily_digest.DAILY / "telegram_sent.json"
 API = "https://api.telegram.org/bot{token}/{method}"
 MESSAGE_LIMIT = 4000  # Telegram's cap is 4096 characters
-MAX_JOBS_PER_RUN = 15
-DIGEST_TIMES = ("08:30", "11:30", "14:30", "16:35")  # local time; the scheduled task uses these
+TOP_JOBS = 5
+DIGEST_TIMES = ("08:00", "16:00")  # local time; the scheduled task uses these
+MAX_POSTING_AGE = 7  # days; an older posting is not worth a place in the top five
+APPLIED_LINES = 5
 TIMEOUT = 20
 
 
@@ -254,119 +259,210 @@ def done_notices(path=None):
         pass
 
 
-def build_summary(notices, jobs, day):
-    """One summary: what the agent did since the last one, then the new jobs. Split only at Telegram's length cap."""
-    blocks = []
-    if notices:
-        blocks.append(f"<b>Application updates ({len(notices)})</b>")
-        blocks.extend(notices)
-    shown = jobs[:MAX_JOBS_PER_RUN]
-    if jobs:
-        head = f"<b>{len(jobs)} new job{'s' if len(jobs) != 1 else ''} for {day}</b>"
-        if len(jobs) > len(shown):
-            head += f" (top {len(shown)} shown, the rest are in daily/latest.docx)"
-        blocks.append(head)
-        blocks.extend(format_job(j) for j in shown)
-    messages, current = [], ""
-    for block in blocks:
-        block = block[:MESSAGE_LIMIT]
-        if current and len(current) + len(block) + 2 > MESSAGE_LIMIT:
-            messages.append(current)
-            current = block
-        else:
-            current = f"{current}\n\n{block}" if current else block
-    if current:
-        messages.append(current)
-    return messages
+def peek_notices(path=None):
+    """The waiting notices, left where they are."""
+    path = Path(path or OUTBOX_PATH)
+    notices = []
+    for source in (path.with_suffix(".sending"), path):
+        try:
+            lines = source.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                notices.append(json.loads(line)["text"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    return notices
 
 
-def pending_jobs(store, day, sent, applied_urls=(), back=0):
-    """Fit jobs found on `day` (or up to `back` days before it) that were not sent before and are not in the
-    applied log, best first."""
-    skip = {daily_digest._key(u) for u in applied_urls} | {daily_digest._key(u) for u in sent}
-    first = date.fromisoformat(day)
-    found = []
-    for n in range(back + 1):
-        found += daily_digest.jobs_found_on(store, (first - timedelta(days=n)).isoformat())
-    jobs = daily_digest.fit_jobs(found)
-    jobs = [j for j in jobs if daily_digest._key(j.get("url")) not in skip]
-    return sorted(jobs, key=_rank)
+def window_start(now):
+    """(day, "HH:MM") of the earlier wrap-up. A morning one covers since yesterday afternoon, an afternoon one since
+    this morning."""
+    morning, afternoon = DIGEST_TIMES
+    if now.hour < 12:
+        return (now.date() - timedelta(days=1)).isoformat(), afternoon
+    return now.date().isoformat(), morning
 
 
-def handling_label(link):
-    """Who applies: the agent fills Greenhouse, Lever and Ashby forms (asking on Telegram first); anything else is yours."""
-    import apply_forms  # imported here so telegram_notify stays importable on its own
-    if link and apply_forms.detect_ats(link):
-        return "AI handles this one here: I will ask before anything is sent"
-    return "You apply by hand (not a form the AI can fill)"
+def resume_rank(job):
+    """Best resume match first: High, then meets the stated minimums, then entry-level wording, then score."""
+    import scoring
+    entry = bool(job.get("entry_evidence")) or bool(scoring.ENTRY_TITLE_RE.search(job.get("title") or ""))
+    minimums = {"yes": 0, "unchecked": 1, "stretch": 2}.get(job.get("minimums"), 1)
+    return (daily_digest.ORDER.get(job.get("fit"), 2), minimums, not entry, -(job.get("fit_score") or 0))
 
 
-def format_job(job):
+def _done_with(entry):
+    """True when the log says there is nothing left to do: applied, or closed, skipped or ruled out."""
+    if not entry:
+        return False
+    if entry.get("status") == "applied":
+        return True
+    reason = entry.get("reason") or ""
+    return entry.get("status") == "attempted" and (
+        daily_digest.not_applied_kind(reason) == "closed" or "graded low" in reason.lower())
+
+
+def window_jobs(store, now, sent=(), entries=None):
+    """Every fit job found since the last wrap-up that is still open to him, best resume match first."""
+    since = window_start(now)
+    seen = {daily_digest._key(u) for u in sent}
+    entries = entries or {}
+    found = [j for j in store.values() if (j.get("found_on") or "", j.get("found_at") or "00:00") >= since]
+    jobs = []
+    for job in daily_digest.fit_jobs(found):
+        if daily_digest._key(job.get("url")) in seen or _done_with(daily_digest.log_entry(job, entries)):
+            continue
+        try:
+            age = (now.date() - date.fromisoformat((job.get("date") or "")[:10])).days
+        except ValueError:
+            age = 0
+        if age <= MAX_POSTING_AGE:
+            jobs.append(job)
+    return sorted(jobs, key=resume_rank)
+
+
+def top_jobs(jobs, n=TOP_JOBS):
+    """The first `n`, one per company."""
+    picked, companies = [], set()
+    for job in jobs:
+        company = (job.get("company") or "").strip().lower()
+        if company and company in companies:
+            continue
+        companies.add(company)
+        picked.append(job)
+        if len(picked) == n:
+            break
+    return picked
+
+
+def handling_label(job, entry=None):
+    """Who has to apply."""
+    if entry and entry.get("status") == "attempted":
+        kind = daily_digest.not_applied_kind(entry.get("reason") or "")
+        why = "was blocked" if kind == "blocked" else "could not finish"
+        return f"🖐 Apply by hand: the AI {why}"
+    if entry:
+        return "🖐 Apply by hand"
+    import apply_agent  # imported here: apply_agent imports this module
+    if apply_agent.auto_apply_ok(job) and not apply_agent.not_queued_reason(job):
+        return "🤖 The AI will try this one"
+    return "🖐 Apply by hand"
+
+
+def _short(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _resume_line(job):
+    """What in the posting matches the resume, and what it asks for that he is short of."""
+    lines = []
+    for reason in job.get("fit_reasons") or []:
+        if reason.startswith("The posting overlaps your stack and work:"):
+            lines.append("Matches: " + _short(reason.split(":", 1)[1].strip().rstrip("."), 110))
+            break
+    if job.get("minimums") == "stretch":
+        lines.append("⚠ Stretch: " + _short(job.get("minimums_note"), 110))
+    elif job.get("minimums") == "unchecked":
+        lines.append("⚠ Requirements not read; check them before applying")
+    return lines
+
+
+def format_job(number, job, entry=None, detail=True):
     esc = html.escape
-    title = esc(job.get("title") or "Untitled")
-    company = esc(job.get("company") or "Company not listed")
-    fit = (job.get("fit") or "").upper()
-    score = job.get("fit_score")
-    head = f"{company_standing.mark_line(job.get('company'))}\n<b>{title}</b> at {company}"
-    meta = f"{fit} fit" + (f" ({score})" if score is not None else "") + f" | {esc(daily_digest._where(job))}"
     link = daily_digest.apply_link(job)
-    lines = [head, meta, handling_label(link)]
-    if link:
-        lines.append(f'<a href="{esc(link, quote=True)}">Open posting</a>')
+    title = esc(_short(job.get("title") or "Untitled", 90))
+    head = f'<a href="{esc(link, quote=True)}">{title}</a>' if link else title
+    score = job.get("fit_score")
+    meta = [esc(_short(job.get("company") or "Company not listed", 40)), esc(_short(daily_digest._where(job), 45)),
+            (job.get("fit") or "").capitalize() + (f" {score}" if score is not None else "")]
+    lines = [f"<b>{number}. {head}</b>", " · ".join(meta)]
+    if detail:
+        lines += [esc(line) for line in _resume_line(job)]
+    mark = company_standing.mark_line(job.get("company"))
+    if mark and not mark.startswith("○"):
+        lines.append(mark)
+    lines.append(handling_label(job, entry))
     return "\n".join(lines)
 
 
-def build_messages(jobs, day):
-    """Chunk the job blocks into messages under Telegram's length cap."""
-    shown = jobs[:MAX_JOBS_PER_RUN]
-    header = f"{len(jobs)} new job{'s' if len(jobs) != 1 else ''} for {day}"
-    if len(jobs) > len(shown):
-        header += f" (top {len(shown)} shown, the rest are in daily/latest.docx)"
-    messages, current = [], header
-    for job in shown:
-        block = format_job(job)
-        if len(current) + len(block) + 2 > MESSAGE_LIMIT:
-            messages.append(current)
-            current = block
-        else:
-            current += "\n\n" + block
-    messages.append(current)
-    return messages
+_NAMED = re.compile(r"^<b>(?!Applied:|Could not|Over to|Not applied)(.+?)</b> · (.+)$", re.M)
 
 
-def notify_new_jobs(store, day=None, env=None, send=send_message, company_check=None):
-    """Send today's unsent fit jobs. Returns how many jobs were sent.
+def agent_summary(notices):
+    """A few lines for the queued notices: what was applied to, and how many it could not do."""
+    applied, unfinished, problems = [], set(), 0
+    for text in notices:
+        named = _NAMED.search(text)
+        name = f"{named.group(1)} · {named.group(2)}" if named else text.splitlines()[0]
+        if "<b>Applied:</b>" in text:
+            if name not in applied:
+                applied.append(name)
+        elif "<b>Could not finish:</b>" in text or "<b>Over to you:</b>" in text:
+            unfinished.add(name)
+        elif "<b>Tracking problem" in text:
+            problems += 1
+    lines = []
+    if applied:
+        lines.append(f"🎉 AI applied to {len(applied)}:")
+        lines += [f"• {_short(name, 90)}" for name in applied[:APPLIED_LINES]]
+        if len(applied) > APPLIED_LINES:
+            lines.append(f"• and {len(applied) - APPLIED_LINES} more")
+    if unfinished:
+        lines.append(f"🖐 {len(unfinished)} it could not finish (marked in daily/latest.docx)")
+    if problems:
+        lines.append("⚠ A tracking problem was found. Send /audit")
+    return "\n".join(lines)
 
-    Each company is checked once, the first time it arrives, so the message can say
-    good, undecided, or not a company you want to work for.
+
+def build_wrap_up(jobs, total, notices, now, entries=None):
+    """The one message of a wrap-up."""
+    entries = entries or {}
+    morning = now.hour < 12
+    since = "4 PM yesterday" if morning else "8 AM today"
+    head = f"<b>{'🌅 Morning' if morning else '🌇 Afternoon'} wrap-up · {now:%a %b} {now.day}</b>"
+    if jobs:
+        intro = f"Top {len(jobs)} for your resume, from {total} new job{'s' if total != 1 else ''} since {since}:"
+    else:
+        intro = f"No new jobs that fit your resume since {since}."
+    summary = agent_summary(notices)
+    for detail in (True, False):  # Telegram takes one message; drop the match lines before splitting anything
+        blocks = [f"{head}\n{intro}"]
+        blocks += [format_job(n, j, daily_digest.log_entry(j, entries), detail) for n, j in enumerate(jobs, 1)]
+        if summary:
+            blocks.append(summary)
+        message = "\n\n".join(blocks)
+        if len(message) <= MESSAGE_LIMIT:
+            break
+    return message
+
+
+def send_wrap_up(store, now=None, env=None, send=send_message, company_check=None):
+    """Send one wrap-up. Returns how many jobs were in it.
+
+    Each company in the top five is checked once, the first time it arrives.
     """
     env = read_env() if env is None else env
     if not env.get("TELEGRAM_BOT_TOKEN") or not env.get("TELEGRAM_CHAT_ID"):
         return 0
-    day = day or date.today().isoformat()
-    import applied_log  # imported here because applied_log imports daily_digest
-    applied = [e.get("url") for e in applied_log.load_log().values()]
+    now = now or datetime.now()
+    entries = daily_digest.result_entries()
     sent = load_sent()
-    # Yesterday too: the evening search runs after the last summary, and its jobs go out at 8:30 the next morning.
-    jobs = pending_jobs(store, day, sent, applied, back=1)
-    notices = take_notices()
-    if not jobs and not notices:
-        return 0
-    shown = jobs[:MAX_JOBS_PER_RUN]
+    jobs = window_jobs(store, now, sent, entries)
+    top = top_jobs(jobs)
     check = company_standing.ensure if company_check is None else company_check
-    for job in shown:
+    for job in top:
         try:
             check(job.get("company") or "")
         except Exception:
             pass
-    try:
-        for message in build_summary(notices, jobs, day):
-            send(message, env)
-    except Exception:
-        raise  # the outbox file stays as .sending and goes out with the next summary
+    notices = take_notices()
+    send(build_wrap_up(top, len(jobs), notices, now, entries), env)  # a failed send keeps the notices for next time
     done_notices()
-    save_sent(sent | {j.get("url") for j in shown if j.get("url")})
-    return len(shown)
+    save_sent(sent | {j.get("url") for j in top if j.get("url")})
+    return len(top)
 
 
 def load_store_settled(tries=6, pause=20):
@@ -401,7 +497,13 @@ def main(argv=None):
             return 0
         if cmd == "digest":
             store = load_store_settled()
-            print(f"sent {notify_new_jobs(store)} job(s)")
+            print(f"sent {send_wrap_up(store)} job(s)")
+            return 0
+        if cmd == "preview":
+            now, entries = datetime.now(), daily_digest.result_entries()
+            jobs = window_jobs(load_store_settled(), now, load_sent(), entries)
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(build_wrap_up(top_jobs(jobs), len(jobs), peek_notices(), now, entries))
             return 0
     except TelegramError as e:
         print(e)

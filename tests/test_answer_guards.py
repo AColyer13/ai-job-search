@@ -108,3 +108,67 @@ def test_a_negated_listed_location_question_is_not_answered_yes():
     label = "Are you unable to work in the location listed in the job posting?"
     outcome = apply_answers.resolve(field(label, options=["Yes", "No"]), apply_answers.DEFAULT_PROFILE, {})
     assert outcome[:2] != ("fill", "Yes")
+
+
+# ---- 2026-12-10: drafts recited the same resume paragraph whatever the question was. These are real logged answers.
+
+BAZEL = ("I do not have hands-on Bazel experience. I completed a full-stack certificate at Coding Temple in February 2026 "
+         "and build TypeScript, React, and Python apps. On MissionCtrl, Playwright and unit tests run in GitHub Actions, "
+         "and the stack includes Docker. I use Claude Code, Cursor, and Antigravity every day. I sold technical products "
+         "to IT buyers and cities for nearly five years, including 100+ live product demos of tip411 at Citizen Observer "
+         "for police chiefs, mayors, and city councils.")
+PRIMARY = ("TypeScript. I build full-stack apps with TypeScript, React, Next.js, and Python, and Java is one of my languages. "
+           "I earned a Coding Temple full-stack certificate in February 2026. I use Claude Code, Cursor, and Antigravity every day.")
+FOCUSED = "I have not used Bazel. My builds and tests run in GitHub Actions with Docker on MissionCtrl."
+
+
+def test_a_draft_that_recites_the_resume_is_off_topic():
+    assert apply_answers.off_topic_problem("Hands-on Bazel experience", BAZEL)
+    assert apply_answers.off_topic_problem("Primary skill*", PRIMARY)
+    assert apply_answers.off_topic_problem("Hands-on Bazel experience", FOCUSED) is None
+    # the same items are fine when the question asks about them
+    assert apply_answers.off_topic_problem("Which AI coding tools do you use, and how?",
+                                           "I use Claude Code, Cursor, and Antigravity every day.") is None
+
+
+def test_answers_are_capped_by_question_length():
+    assert apply_answers.answer_words("Primary skill*") == 25
+    assert apply_answers.answer_words("How do you ensure clients adopt and use the product successfully?") == 70
+    assert apply_answers.answer_words("Write a cover letter", "cover letter") == 280
+    capped = apply_answers.cap_words(BAZEL, 25)
+    assert len(capped.split()) <= 25 and capped.startswith("I do not have hands-on Bazel experience.")
+
+
+def test_the_prompt_carries_the_focus_rules_and_one_sentence_for_short_labels():
+    prompt = apply_answers.draft_prompt("Primary skill*", JOB, "answer", history=[])
+    assert "at most two facts" in prompt and "Answer in one sentence." in prompt and "at most 25 words" in prompt
+    letter = apply_answers.draft_prompt("Write a cover letter", JOB, "cover letter", history=[])
+    assert "at most two facts" not in letter
+
+
+def test_earlier_answers_come_only_from_the_same_question(tmp_path):
+    log = tmp_path / "log.json"
+    apply_answers.log_answer("Why QA?", "Because quality.", "Adam", {}, path=log)
+    apply_answers.log_answer("Primary skill", "TypeScript.", "Adam", {}, path=log)
+    same = apply_answers.recent_answers(3, log, question="primary skill")
+    assert [e["answer"] for e in same] == ["TypeScript."]
+
+
+def test_an_off_topic_draft_is_redrafted_once_with_the_reason(monkeypatch):
+    replies, prompts = [BAZEL, FOCUSED], []
+
+    def run(prompt, **kw):
+        prompts.append(prompt)
+        return SimpleNamespace(ok=True, text=replies.pop(0), provider="grok", attempts=[])
+
+    text, provider = apply_answers.draft("Describe your hands-on experience with Bazel build systems in production.", JOB, run)
+    assert text == FOCUSED and provider == "grok"
+    assert "Your last draft was refused because it recites resume items" in prompts[1]
+
+
+def test_a_draft_that_repeats_its_instructions_is_redrafted():
+    echo = ("I have no hands-on Bazel experience, and the resume has no build-system work. The closest real fact is "
+            "that I run tests in GitHub Actions.")
+    assert apply_answers.prompt_echo_problem(echo)
+    assert apply_answers.prompt_echo_problem("I have not used Bazel. My tests run in GitHub Actions.") is None
+    assert "first person" in apply_answers.draft_prompt("Bazel?", JOB)
