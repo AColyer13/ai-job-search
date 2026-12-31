@@ -347,8 +347,8 @@ def workday_fix(f, profile):
     if re.search(r"^(region|state|state/province|state / province)\*?$", label.strip()):
         state = (profile.get("state") or "").strip()
         return ("fill", state) if state else None
-    if re.search(r"^county$", label.strip()):
-        return "skip", None
+    if not f.required and re.fullmatch(r"county\*?", label.strip()):
+        return "skip", None  # a required one is filled from the profile like any other question
     if f.kind in ("select", "radio", "combobox") and re.match(r"\s*do you (agree|consent|acknowledge)", label):
         agree = next((o for o in f.options if re.match(r"\s*(yes|i agree|agree)", o, re.I) and not re.search(r"\bnot\b|\bdo no|\bdon", o, re.I)), None)
         if agree:
