@@ -530,6 +530,10 @@ AGGREGATOR_HOSTS = (
     # no form: the employer's own board is looked up for them too.
     "jobleads.com", "jobgether.com", "talent.com", "learn4good.com", "trabajo.org", "jobright.ai",
     "bebee.com", "hubstafftalent.net", "monster.com", "dice.com", "4dayweek.io", "theladders.com",
+    # Apply log 2026-12-31: repost and spam sites that never led to an application (no form, their own sign-in,
+    # or a form that is only an upload box).
+    "www.recruit.net", "career.io/job/", "experteer.com", "devsunite.com", "jobs.digitalhire.com",
+    "wpcomstaging.com", "jobverse.kozow.com", "hiring.zycto.com",
 )
 
 

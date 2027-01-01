@@ -109,6 +109,20 @@ RULES = (
     (r"date of birth|\bdob\b|birth ?date|\bbirthday\b", "date_of_birth"),
     (r"\b(home|your|current) location\b|^location\b|\bcity\b|where do you (currently )?(live|reside)|where are you (currently )?(located|based)", "location"),
 )
+# "Are you living in or willing to relocate to New York City?" says "city" and asks yes or no; the name of his town
+# is not an answer to it. A question that asks which place still gets the place.
+ASKS_WHICH_PLACE = re.compile(r"^(what|which|where)\b|\b(what|which) (city|state|country|location)\b|\bwhere (do|are|will|would) you\b")
+ASKS_YES_OR_NO = re.compile(r"\brelocat|^(are|is|do|does|did|will|would|can|could|have|has)\b|\b(are|do|will|would|can) you\b")
+
+
+def _yes_or_no_about_place(field):
+    """A yes/no question that mentions a city, state or country, so no place name belongs in it."""
+    if any(re.match(r"(yes|no)\b", option, re.I) for option in field.options):
+        return True
+    key = field.key or ""
+    return bool(ASKS_YES_OR_NO.search(key)) and not ASKS_WHICH_PLACE.search(key)
+
+
 # Adam, 2026-10-29: voluntary demographic questions get the "decline" choice; relocation and on-site/hybrid are a yes;
 # pay is "open / negotiable" unless the posting states a range.
 EEO = re.compile(r"\b(gender|race|ethnic\w*|hispanic|latin[oa]|veteran|disabilit\w*|sexual orientation|transgender|lgbt\w*|protected)\b", re.I)
@@ -276,6 +290,10 @@ ALLOWED_PLACE = re.compile(
 )
 HERE = re.compile(r"\b(minnesota|\bmn\b|edina)\b", re.I)
 LIVE_THERE = re.compile(r"\b(reside|residing|live|living|located|based)\b", re.I)
+# "Are you currently located in the city where this role is based?": the place is the job's, not in the question.
+ROLE_CITY = re.compile(r"\b(live|living|reside|residing|located|based)\b.{0,30}\b(city|area|metro\w*)\b.{0,30}\b(this|the) (role|position|job|office)\b", re.I)
+TWIN_CITIES = re.compile(r"\btwin cities\b|\b(minneapolis|edina)\b|\b(st\.? paul|saint paul|bloomington|minnetonka|eden prairie|plymouth|"
+                         r"maple grove|st\.? louis park|golden valley|hopkins|chanhassen|richfield)\b[^;|]{0,6}\b(mn|minnesota)\b", re.I)
 KNOWN_EMPLOYER = re.compile(r"\b(mercor|activus|tech mahindra|citizen observer|digital river|\binry\b|epicor)\b", re.I)
 PRIOR_JOB = re.compile(r"previously (been )?(employed|worked)|ever (been )?employed|employment history|applied .{0,80}(another role|within the last|in the (last|past))", re.I)
 
@@ -846,11 +864,22 @@ def standing_answer(field, job=None):
     if re.search(r"\b(fired|terminated|let go|laid off)\b|involuntary(ly)? (terminat|separat)|reason for (leaving|termination|separation)", label, re.I):
         reason = ("Epicor had been purchased and cut staff during COVID. At Citizen Observer, company-wide sales were down, "
                   "and I was told I was not part of the solution.")
-        if field.kind in ("text", "textarea") or re.search(r"reason|explain|describe|why|detail", label, re.I):
+        if options:  # a list takes one of its own choices; the written reason is not one of them
+            yes = _yes_choice(field)
+            if yes:
+                return yes, "profile"
+            current = re.search(r"\b(current|present)\b", label, re.I)  # he is at Mercor now; earlier roles differ
+            wanted = (r"currently (employed|working)|still (employed|working|there)" if current
+                      else r"contract (ended|expired|completed|completion)|end of (contract|assignment)")
+            pick = next((o for o in options if re.search(wanted, o, re.I)), None)
+            if pick:
+                return pick, "profile"
+        elif field.kind in ("text", "textarea") or re.search(r"reason|explain|describe|why|detail", label, re.I):
             return reason, "profile"
-        yes = _yes_choice(field)
-        if yes:
-            return yes, "profile"
+        else:
+            yes = _yes_choice(field)
+            if yes:
+                return yes, "profile"
     if re.search(r"contact .{0,40}(current|present) (employer|supervisor)|contact mercor|may we contact (your|this) employer", label, re.I):
         no = _no_choice(field)
         if no:
@@ -863,8 +892,9 @@ def standing_answer(field, job=None):
     if re.search(r"\b(how old are you|your age|^age$)\b", label, re.I):
         return str(_age_years()), "profile"
     age_need = None
-    if re.search(r"\b(age|years? old|years of age|or older)\b|\bat least \d{1,2}\b(?!\s+years)", label, re.I):
-        age_need = re.search(r"\b(?:at least|older than|over the age of|minimum age of)\s+(\d{1,2})\b|\b(\d{1,2})\s*(?:\+|or older|or over)\b", label, re.I)
+    number = r"\d{1,2}(?!\d|\s*(?:%|percent|days?\b|hours?\b|weeks?\b|months?\b))"  # "at least 50% in office" is no age
+    if re.search(r"\b(age|years? old|years of age|or older)\b|\bat least " + number + r"\b(?!\s+years)", label, re.I):
+        age_need = re.search(r"\b(?:at least|older than|over the age of|minimum age of)\s+(" + number + r")\b|\b(\d{1,2})\s*(?:\+|or older|or over)\b", label, re.I)
     if age_need and not re.search(r"\b(not|under|experience)\b|years of (?!age)", label, re.I):
         need = int(next(part for part in age_need.groups() if part))
         yes = _yes_choice(field) if need <= _age_years() else _no_choice(field)
@@ -901,6 +931,16 @@ def standing_answer(field, job=None):
         yes = _yes_choice(field)
         if yes:
             return yes, "profile"  # he will take a role that requires these states
+    if ROLE_CITY.search(label) and not re.search(r"\b(relocat\w*|willing|open to|not)\b", label, re.I):
+        town = (job or {}).get("location") or ""
+        if town:  # without the job's town neither answer is known to be true
+            if TWIN_CITIES.search(town):
+                pick = _yes_choice(field)
+            else:
+                pick = (next((o for o in options if re.search(r"relocat", o, re.I) and not re.search(r"\b(not|un)\w*\b", o, re.I)), None)
+                        or _no_choice(field))
+            if pick:
+                return pick, "profile"
     if AS_POSTED.search(label) and not re.search(r"\b(unable|unwilling|cannot|can't|not)\b", label.split("?")[0], re.I):
         yeses = [o for o in options if re.match(r"yes\b", o, re.I) and not re.search(r"\b(not|do not|don't)\b", o, re.I)]
         if yeses:  # "willing to relocate" is true for every posting; "can work this way now" only for some
@@ -981,6 +1021,8 @@ def _resolve(field, profile, bank, standard, job):
             break
         if field.options and name in ("linkedin", "github", "portfolio"):
             continue  # only this rule is skipped; a list of choices can still be the country or state
+        if name in ("location", "state", "country") and _yes_or_no_about_place(field):
+            continue
         if re.search(pattern, key) and profile.get(name):
             if name == "start_date" and re.search(r"\b(year|month)\b", key):
                 continue  # often an education date; availability is not a school start year
