@@ -114,7 +114,7 @@ def _node(kind, label):
 
 
 def _positive(row):
-    return yield_report._status(row) in yield_report.POSITIVE
+    return yield_report.is_positive(row)
 
 
 def conversion_edges(rows):

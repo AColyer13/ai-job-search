@@ -26,6 +26,7 @@ import argparse
 import csv
 import io
 import math
+import re
 import sys
 from collections import defaultdict
 from datetime import date
@@ -45,8 +46,20 @@ NEGATIVE = {"rejected"}
 EXCLUDED = {"withdrawn"}  # not a result of the application itself
 
 
+# A rejection that came after an interview is still an application that got one ("Rejected by email after
+# interviews on ..."). applied_log.set_tracker_status writes this wording when an interview turns into a rejection.
+_AFTER_INTERVIEW_RE = re.compile(r"\bafter (?:an? |the |\w+ )?interviews?\b", re.I)
+
+
 def _status(row):
     return (row.get("status") or "").strip().lower().replace("_", " ")
+
+
+def is_positive(row):
+    """True when the application itself earned a reply worth having, however it ended."""
+    if _status(row) in POSITIVE:
+        return True
+    return _status(row) in NEGATIVE and bool(_AFTER_INTERVIEW_RE.search(row.get("notes") or ""))
 
 
 def wilson(positive, n, z=1.96):
@@ -138,13 +151,13 @@ def summarize(rows, today):
 
 def group_table(title, key, matured, min_n, findings=None):
     groups = defaultdict(list)
-    total_positive = sum(_status(r) in POSITIVE for r in matured)
+    total_positive = sum(is_positive(r) for r in matured)
     for row in matured:
         groups[key(row)].append(row)
     lines = [title, f"  {'group':<34}{'apps':>5}{'positive':>9}{'rejected':>9}{'rate (95% range)':>24}"]
     for name, members in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         n = len(members)
-        positive = sum(_status(r) in POSITIVE for r in members)
+        positive = sum(is_positive(r) for r in members)
         rejected = sum(_status(r) in NEGATIVE for r in members)
         low, high = wilson(positive, n)
         rate = f"{positive / n:>4.0%} ({low:.0%}-{high:.0%})"
@@ -161,8 +174,8 @@ def group_table(title, key, matured, min_n, findings=None):
 
 def build_report(rows, today, min_n=25):
     matured, too_new, undated = summarize(rows, today)
-    positives = sum(_status(r) in POSITIVE for r in matured)
-    early = sum(_status(r) in POSITIVE for r in too_new)
+    positives = sum(is_positive(r) for r in matured)
+    early = sum(is_positive(r) for r in too_new)
     out = [
         f"Yield report, {today.isoformat()}",
         f"{len(rows)} tracked. Graded below: {len(matured)} at least {MATURE_DAYS} days old. "

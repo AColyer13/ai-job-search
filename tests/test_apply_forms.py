@@ -446,19 +446,19 @@ def test_concept_of(label, concept):
 
 
 def test_a_saved_sponsorship_answer_carries_to_every_wording():
-    bank = {"will you now or in the future require sponsorship": {"label": "Will you now or in the future require sponsorship?", "answer": "No"}}
+    bank = {"will you now or in the future require sponsorship": {"label": "Will you now or in the future require sponsorship?", "answer": "No", "by": "Adam"}}
     f = make(VIRTU, "radio", label="Will you now or ever in the future require visa sponsorship from your employer?*", options=["Yes", "No"])
     assert apply_answers.resolve(f, PROFILE, bank)[:3] == ("fill", "No", "saved")
 
 
 def test_two_different_saved_answers_to_one_concept_are_asked_not_picked():
-    bank = {"do you require sponsorship": {"label": "Do you require sponsorship?", "answer": "No"},
-            "will you require visa sponsorship": {"label": "Will you require visa sponsorship?", "answer": "Yes"}}
+    bank = {"do you require sponsorship": {"label": "Do you require sponsorship?", "answer": "No", "by": "Adam"},
+            "will you require visa sponsorship": {"label": "Will you require visa sponsorship?", "answer": "Yes", "by": "Adam"}}
     assert apply_answers.saved_by_concept("Will you ever need sponsorship?", bank) is None
 
 
 def test_a_saved_work_authorization_answer_is_not_used_for_the_sponsorship_question():
-    bank = {"are you authorized to work in the us": {"label": "Are you authorized to work in the US?", "answer": "Yes"}}
+    bank = {"are you authorized to work in the us": {"label": "Are you authorized to work in the US?", "answer": "Yes", "by": "Adam"}}
     assert apply_answers.saved_by_concept("Do you require visa sponsorship?", bank) is None
 
 
@@ -669,7 +669,7 @@ def test_salary_is_open_unless_the_posting_states_a_range():
 
 def test_an_answer_adam_saved_beats_a_standing_one():
     f = make("are you willing to relocate", "radio", label="Are you willing to relocate?", options=["Yes", "No"])
-    bank = {"are you willing to relocate": {"label": "Are you willing to relocate?", "answer": "No"}}
+    bank = {"are you willing to relocate": {"label": "Are you willing to relocate?", "answer": "No", "by": "Adam"}}
     assert apply_answers.resolve(f, PROFILE, bank) == ("fill", "No", "saved")
 
 
@@ -810,7 +810,7 @@ def test_sponsorship_worded_with_work_authorization_is_still_the_sponsorship_que
     label = "Will you now or in the future require Syllo to sponsor or support an employment visa or work authorization in order to work in the United States?*"
     assert apply_answers.concept_of(label) == "sponsorship"
     assert apply_answers.concept_of("Are you authorized to work in the US without sponsorship?") == ""  # mixed: still asked
-    bank = {"k": {"label": "Will you now or ever in the future require visa sponsorship from your employer?*", "answer": "No"}}
+    bank = {"k": {"label": "Will you now or ever in the future require visa sponsorship from your employer?*", "answer": "No", "by": "Adam"}}
     assert apply_answers.saved_by_concept(label, bank) == "No"
 
 

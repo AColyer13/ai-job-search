@@ -29,7 +29,7 @@ class TargetRoles(unittest.TestCase):
             self.assertEqual(grade(title), "high", title)
 
     def test_sales_engineer_seats_with_no_entry_sign_top_out_at_medium(self):
-        # 2026-12-10: none of 34 applications to such seats got a positive reply.
+        # 2026-12-10, Adam. One of the first 44 applications to such seats led to an interview.
         for title in ("Solutions Engineer", "Sales Engineer", "Pre-Sales Consultant", "Technical Sales Representative",
                       "Consulting Pre-Sales Systems Engineer", "Solutions Architect"):
             self.assertNotEqual(grade(title), "high", title)
@@ -729,3 +729,90 @@ def test_misses_from_the_2026_12_30_list():
     assert scoring.VERTICAL_TITLE_RE.search("PLM Solutions Engineer")
     assert scoring.VERTICAL_TITLE_RE.search("Business Solutions Consultant, Pharmacy Benefit Management")
     assert scoring.STAFFING_COMPANY_RE.search("Emonics LLC")
+
+
+class FormulaReview20261231(unittest.TestCase):
+    """Reading mistakes found by hand-checking graded postings against the resume."""
+
+    ENTRY = BODY + STACK
+
+    def eng(self, line, title="Junior Software Engineer"):
+        return grade(title, description=self.ENTRY + "\nRequirements\n" + line)
+
+    def test_cpp_csharp_and_dotnet_are_read_as_skills_he_lacks(self):
+        for line in ("Strong knowledge of C/C++, software design and data structures.",
+                     "Required: hands-on experience with C#.", "Must have experience with .NET Core."):
+            self.assertEqual(self.eng(line), "low", line)
+
+    def test_any_language_he_knows_satisfies_the_line(self):
+        self.assertEqual(self.eng("Experience with at least one programming language, such as C# or Go."), "high")
+
+    def test_dotnet_and_cpp_titles_are_off_stack(self):
+        for title in (".NET AI Software Engineer", "Junior .NET Developer", "Junior C++ Software Developer", "C# Developer",
+                      "Forward Deployed Engineer - C# / .NET Core"):
+            self.assertTrue(scoring.off_role(title, scoring.role_family(title)), title)
+        self.assertFalse(scoring.off_role("Junior Software Engineer", "engineering"))
+
+    def test_year_counts_written_in_words_are_read(self):
+        for text in ("Six (6) or more years of software engineering experience", "6 or more years of software engineering experience",
+                     "6 plus years of software engineering experience", "six or more years of software engineering experience",
+                     "6+ (six) years of software engineering experience", "6 full years of software engineering experience"):
+            self.assertEqual(max(scoring.years_required(text)[:3]), 6, text)
+
+    def test_required_line_under_a_preferred_heading_still_counts(self):
+        text = "Preferred Qualifications\n5-7 years of software development experience required"
+        self.assertGreaterEqual(max(scoring.years_required(text)[:3]), 5)
+        text = "Preferred Qualifications\n5 years of software development experience, not required"
+        self.assertEqual(max(scoring.years_required(text)[:3]), 0)
+
+    def test_scrum_master_is_not_a_masters_degree(self):
+        self.assertFalse(scoring._ADVANCED_DEGREE_RE.search("Works with a Scrum Master in a team that is agile"))
+        self.assertFalse(scoring._ADVANCED_DEGREE_RE.search("MS Office skills required"))
+        for text in ("Master's degree in Computer Science", "Masters in Computer Science", "MS or PhD in Computer Science",
+                     "M.S. in Computer Science", "Master of Science degree", "PhD required"):
+            self.assertTrue(scoring._ADVANCED_DEGREE_RE.search(text), text)
+
+    def test_training_and_sponsorship_lines_are_not_entry_evidence(self):
+        for text in ("Self-paced and formal training provided by the firm, as needed.",
+                     "We do not intend to hire entry level candidates who will require sponsorship."):
+            self.assertFalse(scoring._ENTRY_TEXT_RE.search(scoring._EEO_SENTENCE_RE.sub(" ", text)), text)
+        self.assertTrue(scoring._ENTRY_TEXT_RE.search("Full training provided."))
+
+    def test_singular_solution_and_missed_engineering_titles_are_recognised(self):
+        for title in ("Solution Engineer", "Associate Solution Architect", "Solution Consultant"):
+            self.assertEqual(scoring.role_family(title), "bridge", title)
+        for title in ("Software Engineers", "Entry Level Software Programmer", "Entry-Level Python Engineer", "Node.js Engineer",
+                      "New Graduate Engineer, Software", "Software Development Engineer", "Junior Software Analyst",
+                      "Java Fullstack - Solution Architect"):
+            self.assertEqual(scoring.role_family(title), "engineering", title)
+
+    def test_an_industry_in_an_engineering_title_is_not_a_wrong_field(self):
+        self.assertFalse(scoring.off_role("Software Engineer (Fullstack), Retail Engineering", "engineering"))
+        self.assertTrue(scoring.off_role("Retail Associate", "other"))
+        self.assertFalse(scoring.off_role("Junior Software Engineer / Junior Data Engineer", "engineering"))
+        self.assertTrue(scoring.off_role("Junior Data Engineer", "engineering"))
+
+    def test_presales_title_with_no_entry_sign_tops_out_at_medium(self):
+        self.assertEqual(grade("Solutions Specialist (Technical Pre-Sales)", description=self.ENTRY), "medium")
+
+    def test_unread_snippet_with_too_many_years_is_low(self):
+        for title, text in (("Java Full Stack Developer", "4-10 years of Java development experience"),
+                            ("AI Engineer", "Experience: 5+ years of software engineering")):
+            self.assertEqual(grade(title, description=text), "low", title)
+        self.assertEqual(scoring.unread_years_blocker("engineering", "1-2 years of development experience"), "")
+
+    def test_unread_entry_title_sorts_above_an_unread_generic_one(self):
+        def points(title, text=""):
+            return scoring.score({"title": title, "company": "Acme", "location": "Remote", "description": text})
+        self.assertGreater(points("Junior Software Engineer")["score"], points("Solutions Engineer")["score"])
+        snippet = points("Software Engineer", "Recent graduates welcome.")
+        self.assertTrue(snippet["entry_evidence"])
+        self.assertEqual(snippet["grade"], "medium")
+
+    def test_a_page_of_template_code_is_not_a_posting(self):
+        self.assertFalse(scoring.has_text("{{jobsHeading}} {{facet.Name}} loading " * 40))
+
+    def test_a_posting_that_takes_beginners_and_names_no_tools_starts_higher(self):
+        said = scoring.technical_points("engineering", "Requires 0-2 years of related experience.", "Associate Software Engineer")[0]
+        unsaid = scoring.technical_points("engineering", "Requires general programming skills.", "Associate Software Engineer")[0]
+        self.assertEqual((said, unsaid), (14, 10))

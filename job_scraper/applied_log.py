@@ -474,6 +474,8 @@ def set_tracker_status(*, company=None, role=None, url=None, to, reply_date=None
     if current in CLOSED_STATUSES and current != to:
         raise LogError(f"{name} is already {current}; an email does not reopen it. Use /outcome if that is wrong.")
     changes = []
+    if to == "rejected" and current in ("interview", "offer") and "after an interview" not in (note or "").lower():
+        note = f"{note.rstrip('. ')}. Rejected after an interview" if note else "Rejected after an interview"
     if current != to:
         row[col["status"]] = to
         changes.append(f"status {current or 'blank'} -> {to}")

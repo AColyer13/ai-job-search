@@ -75,3 +75,10 @@ def test_groups_under_40_or_with_no_replies_anywhere_are_not_flagged():
     assert yield_report.against_the_rest(0, 50, 0, 50) is None
     direction, chance = yield_report.against_the_rest(0, 60, 6, 60)
     assert direction == "fewer" and chance < 0.05
+
+
+def test_a_rejection_after_interviews_counts_as_a_reply_worth_having():
+    assert yield_report.is_positive(row("2026-09-01", "rejected", notes="2026-10-20: Rejected by email after interviews on 2026-09-08."))
+    assert yield_report.is_positive(row("2026-09-01", "rejected", notes="Rejected after an interview"))
+    assert not yield_report.is_positive(row("2026-09-01", "rejected", notes="Email says not selected to interview"))
+    assert not yield_report.is_positive(row("2026-09-01", "rejected"))

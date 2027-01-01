@@ -4,6 +4,9 @@ Dated rulings from Adam and the reasons behind the rules in `CLAUDE.md`. `CLAUDE
 
 ## Rulings by date
 
+- **2026-12-31** Only an answer Adam wrote himself outranks the standing answers. Every saved answer turned out to be the AI's, and the saved one was used first, so one bad draft ("No" to relocating, the first country on a list, an interview line as a ZIP code) went out on every later form with that question. The rules now come first, each saved answer records who wrote it, and guesses and one-job answers are not saved.
+- **2026-12-31** Adam asked for the grading formula to be as good as it can be. Every High job was read against its posting; the reading mistakes found are listed in `job_scraper/FIT_SCALE.md` and fixed with tests. Two small scoring changes: a junior engineering posting that says it takes beginners starts 4 points higher, and an unread posting with no entry-level sign tops out at 59. The four weights and the 70 and 50 cutoffs did not change: replies are too few to support it (1 positive from 61 High and 1 from 86 Medium).
+- **2026-12-31** A rejection that came after an interview counts as a positive reply in the yield report. The 2026-12-10 figure for sales seats (0 of 34) missed one such case; the ceiling stays, at 1 of 44.
 - **2026-12-10** Reason for the rulings below: 129 confirmed AI applications, 0 positive replies (0 of 98 old enough to count); Adam's 119 hand applications, 6. Five of his seven interviews were large-company early-career programs on their own sites or Workday.
 - **2026-12-10** Per-job resume: the agent edits a copy of Adam's Word file (order of projects and skills, and the summary from resume facts only) and exports it. Nothing is added or removed; any failure uploads the base PDF.
 - **2026-12-10** Sales and solutions engineer seats are Medium unless the title or posting is entry-level (0 positive replies and 15 rejections from 34 such applications).

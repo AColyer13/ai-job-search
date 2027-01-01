@@ -347,3 +347,14 @@ def test_attempted_is_its_own_bucket_and_applied_moves_it_out():
     assert entries[key]["status"] == "applied"
     _, msg = applied_log.add_entry(entries, url=url, title="T", company="C", status="attempted", day="2026-10-31")
     assert entries[key]["status"] == "applied" and "already applied" in msg  # an applied job never goes back
+
+
+def test_a_rejection_after_an_interview_says_so_in_the_note(tmp_path):
+    path = _tracker_with(tmp_path, {"company": "Acme", "title": "Backend Engineer"}, {"company": "Beta", "title": "Backend Engineer"})
+    applied_log.set_tracker_status(company="Acme", to="interview", reply_date="2026-10-02", path=path)
+    kw = dict(company="Acme", to="rejected", reply_date="2026-10-20", note="email says no", path=path)
+    applied_log.set_tracker_status(**kw)
+    assert "email says no. Rejected after an interview" in _row(path, "Acme")["notes"]
+    assert "nothing to change" in applied_log.set_tracker_status(**kw)
+    applied_log.set_tracker_status(company="Beta", to="rejected", reply_date="2026-10-20", path=path)
+    assert "after an interview" not in _row(path, "Beta")["notes"]
