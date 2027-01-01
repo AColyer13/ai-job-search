@@ -1198,6 +1198,17 @@ def _pick_sentence_option(page, box, selector):
         return False
 
 
+OPTION_WAIT_MS = 5000  # how long a list fetched from the server (Greenhouse's Discipline) is given to answer the typing
+
+
+def _selection_only(box):
+    """A react-select box: text typed into it is not a choice until an option is picked."""
+    try:
+        return bool(box.evaluate("e => !!e.closest('[class*=select__]')", timeout=1000))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _fill_combobox(page, f, value):
     box = page.locator(f.selectors[0]).first
     box.click(timeout=4000)
@@ -1206,9 +1217,15 @@ def _fill_combobox(page, f, value):
     typed_value = best_option(f.options, value) or value
     page.keyboard.type(str(typed_value)[:40], delay=25)
     page.wait_for_timeout(700)
-    options = _visible_options(page, f.selectors[0])
-    texts = [t.strip() for t in options.all_inner_texts()]
-    pick = best_option(texts, typed_value) or best_option(texts, value) or (texts[0] if texts and f.key.startswith(("location", "current location", "home location", "your location")) else None)
+    waited, first_is_fine = 0, f.key.startswith(("location", "current location", "home location", "your location"))
+    while True:
+        options = _visible_options(page, f.selectors[0])
+        texts = [t.strip() for t in options.all_inner_texts()]
+        pick = best_option(texts, typed_value) or best_option(texts, value) or (texts[0] if texts and first_is_fine else None)
+        if pick is not None or waited >= OPTION_WAIT_MS or not _selection_only(box):
+            break
+        page.wait_for_timeout(250)
+        waited += 250
     if pick is None and _is_past_year(value) and "graduat" in f.key:
         # "Expected graduation year" lists only future years plus "Other" (SeatGeek: 2027-2030, Other). Adam finished in 2019,
         # so the true answer is the list's "Other", never a made-up future year. Typing the year emptied the list: clear it.
@@ -1220,6 +1237,9 @@ def _fill_combobox(page, f, value):
         # so typing "Yes" emptied the list. Clear the box and choose the sentence that means the answer.
         if _pick_sentence_option(page, box, f.selectors[0]):
             return
+    if pick is None and _selection_only(box):  # Enter would take whatever row is highlighted, or leave nothing chosen
+        page.keyboard.press("Escape")
+        raise FormError(f"no option matches {value!r} (choices: {texts[:6]})")
     if pick is None:
         page.keyboard.press("Enter")
         try:
@@ -1267,29 +1287,72 @@ def _number_in(text):
     return str(low)
 
 
+TEXT_KINDS = ("text", "email", "tel", "url", "number", "textarea", "password")
+
+
+def _box_text(box):
+    return (box.input_value(timeout=2000) or "").strip()
+
+
+def _fill_text(page, f, box, value):
+    box.fill(value, timeout=5000)
+    if f.kind not in ("text", "number", "textarea") or not value.strip() or _box_text(box):
+        return
+    page.wait_for_timeout(800)  # Ashby redraws the form while a resume is read and empties what was just typed
+    box.fill(value, timeout=5000)
+    if _box_text(box) or f.kind == "textarea":  # prose is never cut to its digits; `fill` tries it once more
+        return
+    digits = _number_in(value)  # a numeric-only box (Workable's pay field) drops words
+    if not digits:
+        raise FormError(f"the box stayed empty after typing {value[:40]!r} (it may accept only a number)")
+    box.fill(digits, timeout=5000)
+    if not _box_text(box):
+        raise FormError(f"the box rejected {digits!r}")
+
+
+def _refill_emptied(page, form, answers, errors):
+    """Type again into a text box the page emptied after it was filled (a later upload or choice redraws the form)."""
+    typed = [f for f in form.fields
+             if f.kind in TEXT_KINDS and f.key in answers and f.key not in errors and str(answers[f.key]).strip()]
+    for _ in range(2):
+        if not typed:
+            return
+        page.wait_for_timeout(1000)
+        emptied = []
+        for f in typed:
+            try:
+                box = page.locator(f.selectors[0]).first
+                if not _box_text(box):
+                    _fill_text(page, f, box, str(answers[f.key]))
+                    box.press("Tab")  # leaving the box is what makes the form keep the value
+                    emptied.append(f)
+            except Exception:  # noqa: BLE001 - Submit still reports a required box that is empty
+                pass
+        typed = emptied
+
+
 def _fill_one(page, f, value):
     sel = f.selectors[0]
     if f.kind == "file":
         page.locator(sel).first.set_input_files(str(value))
     elif f.kind == "date":
         _fill_date(page, sel, value)
-    elif f.kind in ("text", "email", "tel", "url", "number", "textarea", "password"):
-        box = page.locator(sel).first
-        box.fill(str(value), timeout=5000)
-        if f.kind in ("text", "number") and str(value).strip() and not (box.input_value(timeout=2000) or "").strip():
-            digits = _number_in(str(value))  # a numeric-only box (Workable's pay field) drops words
-            if not digits:
-                raise FormError(f"the box accepts only a number and {str(value)[:40]!r} has none")
-            box.fill(digits, timeout=5000)
-            if not (box.input_value(timeout=2000) or "").strip():
-                raise FormError(f"the box rejected {digits!r}")
+    elif f.kind in TEXT_KINDS:
+        _fill_text(page, f, page.locator(sel).first, str(value))
     elif f.kind == "select":
         pick = best_option([o for o in f.options if not re.match(r"^(select|choose)\b", o, re.I)], value)
         if pick is None:
             raise FormError(f"no option matches {value!r} (choices: {f.options[:6]})")
         page.locator(sel).first.select_option(label=pick, timeout=5000)
     elif f.kind == "combobox":
-        _fill_combobox(page, f, value)
+        try:
+            _fill_combobox(page, f, value)
+        except FormError:
+            raise
+        except Exception:  # noqa: BLE001 - the list redrew between reading it and the click: open it once more
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(1000)
+            _fill_combobox(page, f, value)
     elif f.kind == "radio":
         pick = best_option(f.options, value)
         if pick is None:
@@ -1331,6 +1394,7 @@ def fill(page, form, answers):
             _fill_one(page, f, answers[f.key])
         except Exception as e:  # noqa: BLE001 - one bad field must not stop the rest
             errors[f.key] = str(e)[:160] if isinstance(e, FormError) else f"{type(e).__name__}: {str(e)[:120]}"
+    _refill_emptied(page, form, answers, errors)
     return errors
 
 
