@@ -107,6 +107,7 @@ None.
 - Every High job. A Medium job only when it has entry-level evidence (an entry-level title, or `entry_evidence` from the posting). Other Medium jobs stay on the daily list with no mark. `APPLY_MEDIUM=entry|all|none` in `.env`; the default is `entry`.
 - Only through the employer, and only while fresh (`apply_agent.not_queued_reason`): a job known only through a job board (`pipeline.AGGREGATOR_HOSTS`) with no employer `apply_url` is not queued, and neither is a posting more than 5 days old, or one with no date first found more than 2 days ago. Both stay on the daily list with no mark. Newest postings are tried first within each grade.
 - Sales engineer, solutions engineer, pre-sales and technical sales seats with no entry-level title or posting wording top out at Medium (`scoring.CAP_SE_UNPROVEN`), so they are not applied to under `APPLY_MEDIUM=entry`.
+- A posting that could not be read is still graded on its snippet: too many years asked is Low, and entry-level wording counts as entry-level evidence (the agent grades it again on the full text before filling anything in).
 - The link never decides. The page the agent opens decides: a form it can fill, a login wall, a robot check, a closed posting. It follows Apply links until a form with a resume upload is open. "No application form found" is a gap in the code, never a rule.
 - A job graded on its title alone is graded again on the posting text the agent opens. If that grade is Low, nothing is filled in and it is logged Not applied with the reason.
 - No repeat applications. Different roles at one employer are allowed; the same job twice is not. The agent checks the log when queuing, preparing, reading the form and just before Submit, across alternate posting URLs and normalized company + role.
@@ -114,7 +115,7 @@ None.
 - Workday (`job_scraper/workday.py`) is filled step by step. It signs in when `daily/apply_accounts.json` holds a password for the host and signs up only when none is kept. "You've already applied for this job" is logged as applied.
 
 ## How the agent answers
-In order: an answer Adam saved (the bank), the profile and standing answers in `apply_answers.py`, `documents/cv/application_facts.md`, then a draft written from the resume, checked by the claim linter, cleaned, saved and reused.
+In order: an answer Adam wrote himself (marked `"by": "Adam"` in `daily/apply_answers.json`), the profile and standing answers in `apply_answers.py`, an answer the AI saved earlier, `documents/cv/application_facts.md`, then a draft written from the resume, checked by the claim linter, cleaned, saved and reused. A guess, a file, a date, a bare label ("Select", "To") and an answer about this job's location or office are never saved or reused.
 
 Standing answers:
 - Authorized to work in the US: Yes. Sponsorship: No. A sponsorship question that also mentions work authorization is the sponsorship question.

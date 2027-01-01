@@ -33,7 +33,9 @@ Ceilings: unread postings 64, QA 55, account-management / implementation /
 onboarding / customer-success seats 59, factory or staffing-firm postings 64,
 and engineering or technical-delivery seats with no sign they take a career
 changer 69. The target roles (entry full-stack / AI engineering, technical sales,
-sales / solutions engineering, pre-sales / solutions architecture) have no ceiling.
+sales / solutions engineering, pre-sales / solutions architecture) have no ceiling
+when the title or the posting shows they take entry-level people. A sales, solutions
+or pre-sales seat with no such sign tops out at 69 (CAP_SE_UNPROVEN).
 
 Company standing (company_standing.py) is applied after that score, from stored
 public pages only. A fake employer is low. Two recent negative pages and no
@@ -71,15 +73,18 @@ SENIOR_RE = re.compile(
 MANAGER_RE = re.compile(r"\bmanager\b", re.I)
 ACCOUNT_MANAGER_RE = re.compile(r"\baccount manager\b", re.I)
 BRIDGE_RE = re.compile(
-    r"\b(solutions engineer|sales engineer|solutions consultant|solutions architect|"
+    r"\b(solutions? engineer|sales engineer|solutions? consultant|solutions? architect|"
     r"technical sales|pre[-\s]?sales|presales|technical account|customer engineer|"
     r"forward deployed|implementation (?:engineer|consultant|specialist|manager)|"
     r"onboarding (?:engineer|consultant|specialist)|technical consultant)\b",
     re.I,
 )
 ENGINEERING_RE = re.compile(
-    r"\b(full[- ]?stack|software engineer|software developer|application developer|"
-    r"web developer|front[- ]?end|back[- ]?end|developer|"
+    r"\b(full[- ]?stack|software engineer(?:s|ing)?|software developers?|application developer|"
+    r"software (?:development|design) engineer|engineer,? software|(?:software|applications?) programmer|"
+    r"software analyst|applications? development engineer|"
+    r"(?:python|java|javascript|typescript|react|node(?:\.?js)?) (?:software )?(?:engineer|programmer)|"
+    r"web developer|front[- ]?end|back[- ]?end|developers?|"
     r"(?:ai|ml|llm|machine learning)\b.{0,30}\b(?:engineer|developer)|"
     r"(?:engineer|developer)\b.{0,30}\b(?:ai|ml|llm|machine learning))\b",
     re.I,
@@ -128,15 +133,35 @@ def entry_overrides_senior(title):
         return True
     return bool(_LEVEL_ONE_RE.search(t)) and not _EXPLICIT_SENIOR_RE.search(t)
 INTERN_RE = re.compile(r"\b(intern|internship|co-?op)\b|2027", re.I)
+# "C++", "C#" and ".NET" start or end in punctuation, where a word boundary never matches.
+_OFF_LANGUAGE_RE = re.compile(r"(?<!\w)(?:c\+\+|c#)(?!\w)|(?:(?<![\w.])|\b(?:asp|vb|ado))\.net\b", re.I)
 OFF_ROLE_RE = re.compile(
     r"\b(firmware|embedded|electrical|mechanical|manufacturing|scada|lidar|"
     r"cyber ?security|security engineer|devops|site reliability|sre|data engineer|"
     r"data scien|business intelligence|power bi|rpa|bubble|network engineer|systems engineer|hardware|blockchain|"
-    r"machine learning scientist|research scientist|\.net|c\+\+|golang|rust|"
+    r"machine learning scientist|research scientist|golang|rust|"
     r"ios|android|salesforce developer|sap\b|mainframe|cobol|technician|inspector|"
-    r"(?:1st|2nd|3rd|first|second|third|night|weekend) shift|food|pharma\w*|laborator\w+|retail|coordinator)\b",
+    r"(?:1st|2nd|3rd|first|second|third|night|weekend) shift|coordinator)\b",
     re.I,
 )
+# An industry, not a stack. "Retail Sales Associate" is off-role; "Software Engineer, Retail" is still software.
+OFF_MARKET_RE = re.compile(r"\b(food|pharma\w*|laborator\w+|retail)\b", re.I)
+_DATA_ENGINEER_RE = re.compile(r"\bdata engineer\b", re.I)
+_SOFTWARE_TITLE_RE = re.compile(r"\bsoftware (?:engineer|developer|programmer)\b", re.I)
+
+
+def off_role(title, family):
+    """True when the title names a stack or field he does not work in."""
+    t = title or ""
+    if _OFF_LANGUAGE_RE.search(t):
+        return True
+    if family == "bridge":
+        return False
+    if family == "engineering" and _SOFTWARE_TITLE_RE.search(t) and ENTRY_TITLE_RE.search(t):
+        t = _DATA_ENGINEER_RE.sub(" ", t)   # "Junior Software Engineer / Junior Data Engineer" is still a software seat
+    return bool(OFF_ROLE_RE.search(t)) or (family != "engineering" and bool(OFF_MARKET_RE.search(t)))
+
+
 # Roles that need a clinical or licensed background, whatever the family.
 CLINICAL_RE = re.compile(
     r"\b(clinical|nurse|nursing|radiolog\w+|patient care|medical (?:device|sales)|"
@@ -168,7 +193,9 @@ _SOFTWARE_DESC_RE = re.compile(
 # A vertical he has no background in. The software is a side note; the domain is the job.
 VERTICAL_TITLE_RE = re.compile(
     r"\b(payroll|ehr|emr|rcm|hcm|accounting|tax|workday|servicenow|netsuite|hubspot|paylocity|"
-    r"viewpoint|pos|plm|teamcenter|pbm|pharmacy benefits?)\b",
+    r"viewpoint|pos|plm|teamcenter|pbm|pharmacy benefits?|"
+    r"sap|oracle|d365|dynamics(?: 365)?|guidewire|anaplan|coupa|peoplesoft|mainframe|"
+    r"salesforce\b.{0,40}\barchitect|epic (?:analyst|consultant|implementation)|autocad|revit|cctv)\b",
     re.I,
 )
 # Offensive-security work: a different field even when the title says Solutions Engineer.
@@ -428,11 +455,15 @@ AI_WORK_FARM_RE = re.compile(
 PIECE_RATE_RE = re.compile(r"\b(?:paid per (?:task|hit|annotation)|per[- ]task (?:pay|basis)|piece[- ]rate|work as much or as little)\b", re.I)
 
 
+# "Java Fullstack - Solution Architect" is a senior build job, not a sales-side seat.
+_FULL_STACK_ARCHITECT_RE = re.compile(r"\bfull[- ]?stack\b.*\barchitect\b", re.I)
+
+
 def role_family(title):
     t = title or ""
     if QA_RE.search(t):
         return "qa"
-    if BRIDGE_RE.search(t):
+    if BRIDGE_RE.search(t) and not _FULL_STACK_ARCHITECT_RE.search(t):
         return "bridge"
     if LANE_RE.search(t):
         return "lane"
@@ -530,13 +561,20 @@ _SPELLED_RANGE_RE = re.compile(
 _SPELLED_YEARS_RE = re.compile(rf"\b({_WORD})\b(?=\s*\+?\s*(?:years?|yrs?)\b)", re.I)  # "six years", "six+ years"
 
 
+# "6 or more years", "five or more years", "5 plus years", "3+ (three) years", "3 full years"
+_OR_MORE_YEARS_RE = re.compile(
+    rf"\b(\d{{1,2}}|{_WORD})\s*\+?\s*(?:or more|or greater|or above|and above|plus|full|\((?:{_WORD})\))\s+(?=(?:years?|yrs?)\b)", re.I)
+
+
 def _numerals(text):
     """`text` with spelled-out year counts as digits, so _YEARS_RE reads them.
 
-    "Six (6) years" -> "6 years", "three to five years" -> "3-5 years", "five+ years" -> "5+ years".
+    "Six (6) years" -> "6 years", "three to five years" -> "3-5 years", "five+ years" -> "5+ years",
+    "6 or more years" -> "6+ years".
     Number words that are not followed by years are left alone.
     """
     text = _SPELLED_PAREN_RE.sub(r"\1", text or "")
+    text = _OR_MORE_YEARS_RE.sub(r"\1+ ", text)
     text = _SPELLED_RANGE_RE.sub(lambda m: f"{_NUMBER_WORDS[m.group(1).lower()]}-{_NUMBER_WORDS[m.group(2).lower()]}", text)
     return _SPELLED_YEARS_RE.sub(lambda m: str(_NUMBER_WORDS[m.group(1).lower()]), text)
 
@@ -549,14 +587,15 @@ _IDEAL_DOMAIN_RE = re.compile(r"\bideal(?:ly)?\s+(?:with|in|within|from|using|at
 # Equal-opportunity boilerplate ("candidates from non-traditional backgrounds are encouraged to apply")
 # says nothing about the level of the role, so those sentences are ignored for entry wording.
 _EEO_SENTENCE_RE = re.compile(
-    r"[^.!?\n]*\b(?:underrepresented|equal[- ]opportunity|diverse|diversity|inclusi\w+|encourage\w*[^.!?\n]{0,40}\bapply)\b[^.!?\n]*[.!?]?",
+    # "Give two references (unless a recent graduate)" does not say the job takes graduates.
+    r"[^.!?\n]*\b(?:sponsorship|unless (?:if )?(?:you are )?(?:an? )?(?:current|recent)|underrepresented|equal[- ]opportunity|diverse|diversity|inclusi\w+|encourage\w*[^.!?\n]{0,40}\bapply)\b[^.!?\n]*[.!?]?",
     re.I,
 )
 _ENTRY_TEXT_RE = re.compile(
     r"\b(entry[- ]level|early[- ]career|new grad(?:uate)?s?|recent graduates?|"
     r"no (?:prior |previous )?(?:professional )?(?:experience|degree)(?: is)? (?:required|necessary|needed)|"
     r"0\s*(?:-|–|to)\s*[1-3]\s*years?|"
-    r"will train|training provided|career changers?|career[- ]switchers?|"
+    r"will train|(?:full|paid|complete|on[- ]the[- ]job) training (?:is |will be )?provided|career changers?|career[- ]switchers?|"
     r"non[- ]traditional (?:background|path|candidate|applicant)s?|"
     r"self[- ]taught (?:engineers?|developers?|programmers?|coders?|candidates?)|(?:hire|hiring) for potential|"
     r"returnships?|(?:sdrs?|bdrs?) (?:to|into) (?:se|sales engineer\w*|solutions engineer\w*)|"
@@ -664,6 +703,21 @@ def snippet_blocker(company, text):
     return ""
 
 
+def unread_years_blocker(family, text):
+    """One plain sentence when the title or snippet of an unread posting already asks for too many years, or ''.
+
+    Same limits as a posting that was read: 4+ for engineering, 3+ technical or 6+ any for the sales side.
+    """
+    sales, tech, other, _ = years_required(text)
+    if family in ("engineering", "qa"):
+        need, limit = max(tech, other), MAX_ENTRY_TECH_YEARS + 2
+    elif tech >= MAX_ENTRY_TECH_YEARS + 1:
+        need, limit = tech, MAX_ENTRY_TECH_YEARS + 1
+    else:
+        need, limit = max(sales, other), SALES_YEARS + 2
+    return f"The snippet already asks for {need}+ years, more than you have." if need >= limit else ""
+
+
 _SENIOR_TEXT_RE = re.compile(
     r"\b(senior[- ]level|(?:a|over a|more than a) decade of|half a decade|senior individual contributor|this is a senior (?:\w+ ){0,2}role|seasoned|proven track record leading|lead a team of engineers|"
     r"mentor (?:junior|other) engineers)\b",
@@ -686,7 +740,7 @@ _DEGREE_FIELD_RE = re.compile(
 # "business" / "marketing" count only as a listed alternative ("CS, business, or
 # equivalent"), not as prose ("to support our business").
 _DEGREE_ESCAPE_RE = re.compile(
-    r"\b(?:equivalent|any discipline|any field|any degree|"
+    r"\b(?:equiv(?:alent|\b)|any discipline|any field|any degree|"
     r"similar experience|preferred|nice to have|ideally|a plus|a bonus|"
     r"boot ?camp|or experience|or work experience|or practical|or relevant|or comparable|"
     r"in lieu|self[- ]taught|demonstrated|portfolio)\b|"
@@ -749,6 +803,10 @@ def sections(text):
     return [(line, mode or bool(_PREFERRED_RE.search(_IDEAL_DOMAIN_RE.sub("", line)))) for line, mode in _sections_mode(text)]
 
 
+# "5-7 years of experience required" is required even when it sits under a "Preferred" heading.
+_SAYS_REQUIRED_RE = re.compile(r"\b(?:is |are )?required\b[.;)]?\s*$", re.I)
+
+
 def _sections_mode(text):
     """(line, under_a_preferred_heading) for each line. A preferred word inside the line is not counted here."""
     mode_pref = False
@@ -769,7 +827,7 @@ def _sections_mode(text):
                 mode_pref = False
                 out.append((line, False))
                 continue
-        out.append((line, mode_pref))
+        out.append((line, mode_pref and not (_SAYS_REQUIRED_RE.search(line) and not _negated(line))))
     return out
 
 
@@ -799,7 +857,11 @@ _TECH_FIELD_DEGREE_RE = re.compile(
     re.I,
 )
 _ADVANCED_DEGREE_RE = re.compile(
-    r"\b(?:master(?:'?s)?|m\.?s\.?|ph\.?d\.?|doctorate|doctoral)\b.{0,30}\b(?:degree|required|in)\b|"
+    # Not "Scrum Master", "master data", "MS Office" or "Gulfport, MS".
+    r"(?:\bmaster['\u2019]s|\bmasters\b|(?<!scrum )\bmaster(?= (?:degree|of (?:science|arts|engineering|business)|"
+    r"in (?:computer|data|software|information|engineering)))|"
+    r"(?<!, )\bm\.?s\b(?! (?:office|excel|word|outlook|teams|project|sql|azure|dynamics|access|powerpoint|visio|sharepoint|windows))|"
+    r"\bph\.?d\.?|\bdoctorate|\bdoctoral).{0,30}\b(?:degree|required|in)\b|"
     r"\b(?:ph\.?d\.?|doctorate)\b",
     re.I,
 )
@@ -850,16 +912,23 @@ def graduate_year_required(text):
 # Languages and tools he has not worked in. A required line naming one of these
 # with none of his own stack beside it ("Java or Python") is a real requirement.
 _LACKING_SKILL_RE = re.compile(
-    r"\b(c#|\.net|c\+\+|golang|rust|kotlin|swift|scala|ruby|php|kubernetes|k8s|"
+    r"(?<!\w)(?:c\+\+|c#)(?!\w)|(?:(?<![\w.])|\b(?:asp|vb|ado))\.net\b|"
+    r"\b(golang|rust|kotlin|swift|scala|ruby|php|kubernetes|k8s|"
     r"terraform|ansible|hadoop|spark|snowflake|databricks|apex|sap|oracle|mainframe|"
     r"cobol|perl|matlab|unity|unreal|pytorch model training|cuda|splunk|datadog|kafka|elasticsearch|siem|"
-    r"active directory|bgp|vmware|"
+    r"active directory|bgp|vmware|autocad|revit|solidworks|"
     r"ach|rtp|fedwire|wire transfers?|card networks?|payment rails)\b",
     re.I,
 )
 _OWN_SKILL_RE = re.compile(
     r"\b(python|java|javascript|typescript|react|node|next\.?js|fastapi|flask|sql|postgres(?:ql)?|mysql|html|css|"
     r"llm|rag|prompt)\b",
+    re.I,
+)
+# "At least one programming language, such as C# or Go": his own languages satisfy it.
+_ANY_LANGUAGE_RE = re.compile(
+    r"\b(?:one|any)\b[^.;]{0,30}\blanguages?\b|"
+    r"\b(?:another|other|similar|comparable|equivalent) (?:(?:modern|programming|scripting|object[- ]oriented) )*languages?\b",
     re.I,
 )
 _SKILL_REQUIRED_RE = re.compile(
@@ -917,6 +986,7 @@ def missing_skill(text):
         if (
             _LACKING_SKILL_RE.search(line)
             and not _OWN_SKILL_RE.search(line)
+            and not _ANY_LANGUAGE_RE.search(line)
             and _SKILL_REQUIRED_RE.search(line)
         ):
             return line[:240]
@@ -999,8 +1069,12 @@ def years_required(text):
 
 
 def has_text(description):
-    """True when there is enough posting text to judge requirements."""
-    return len(" ".join((description or "").split())) >= 300
+    """True when there is enough posting text to judge requirements.
+
+    A page saved before its script ran holds template code ("{{jobsHeading}}"), not a posting.
+    """
+    text = description or ""
+    return len(" ".join(text.split())) >= 300 and text.count("{{") < 5
 
 
 # --- Fit points ---------------------------------------------------------------
@@ -1011,16 +1085,18 @@ WEIGHTS = {"career": 30, "technical": 30, "experience": 25, "behavior": 15}
 HIGH_AT = 70
 MEDIUM_AT = 50
 CAP_UNREAD = 64       # requirements unchecked: never above medium
+CAP_UNREAD_LEVEL = 59 # unchecked, and nothing in the title or snippet says entry-level: below those that do
 CAP_ADJACENT = 59     # account management, implementation, onboarding, customer success
 CAP_QA = 55
 CAP_UNPROVEN = 69     # level, or openness to a sales background, is not shown in the posting
 CAP_OFF_DOMAIN = 64   # hardware or trade product, or a staffing firm in the middle
-# A sales or solutions engineer seat with no entry-level title or posting wording (2026-12-10, Adam): of 34
-# applications to such seats none got a positive reply and 15 were rejected. Associate, junior and program seats
-# keep their grade.
+# A sales, solutions or pre-sales seat with no entry-level title or posting wording (2026-12-10, Adam). Of the 44
+# sales-engineering applications old enough to count by 2026-12-31, one led to interviews and then a rejection.
+# Associate, junior and program seats keep their grade.
 CAP_SE_UNPROVEN = 69
 # The seats that cap covers. Wider than CORE_SE_RE: "Pre-Sales Systems Engineer", "Sales Solutions Engineer".
-SE_SEAT_RE = re.compile(r"\b(?:pre[-\s]?sales|presales|sales|solutions?)\s+(?:\w+\s+)?(?:engineer|architect)\b", re.I)
+SE_SEAT_RE = re.compile(
+    r"\bpre[-\s]?sales\b|\b(?:sales|solutions?)\s+(?:\w+\s+)?(?:engineer|architect)\b", re.I)
 
 # Roles he is aiming at.
 CORE_SE_RE = re.compile(
@@ -1171,9 +1247,15 @@ def domain_points(title, desc, industrial):
 
 
 def technical_points(family, desc, title=""):
-    """(points out of 30, matched stack names). Base for the seat plus overlap with what he has shipped."""
+    """(points out of 30, matched stack names). Base for the seat plus overlap with what he has shipped.
+
+    A junior engineering posting that says it takes beginners ("0-2 years, general programming skills") often names
+    no tools. That asks less of him, not more, so it starts higher. The posting must say so: an entry title over
+    text that states nothing keeps the usual base.
+    """
     text = f"{title} {desc}"
-    base = 10
+    says_entry = ENTRY_TITLE_RE.search(title or "") and _ENTRY_TEXT_RE.search(_EEO_SENTENCE_RE.sub(" ", desc or ""))
+    base = 14 if family == "engineering" and says_entry else 10
     hits = [name for name, rx in _STACK_GROUPS if rx.search(text)]
     if family == "bridge":
         hits += [name for name, rx in _PRESALES_GROUPS if rx.search(text)]
@@ -1277,7 +1359,7 @@ def score(job):
     if INTERN_RE.search(title):
         blockers.append("The title says intern or co-op.")
         return result(_LOW)
-    if OFF_ROLE_RE.search(title) and family != "bridge":
+    if off_role(title, family):
         blockers.append("The title names a stack or field outside React, TypeScript, and Python.")
         return result(_LOW)
     if family == "other":
@@ -1337,7 +1419,7 @@ def score(job):
         blockers.append("The role is engineering sales for hardware, factory, or trade equipment, which needs expertise you do not have.")
         return result(_LOW)
     if VERTICAL_TITLE_RE.search(title):
-        blockers.append("The title is for a payroll, accounting, health-records, pharmacy-benefit, or platform-admin specialty you have not worked in.")
+        blockers.append("The title is for a specialty you have not worked in, such as payroll, accounting, health records, or a platform like SAP, Oracle or Workday.")
         return result(_LOW)
     if MANAGER_RE.search(title) and not ACCOUNT_MANAGER_RE.search(title):
         blockers.append("The title is a manager role.")
@@ -1373,19 +1455,27 @@ def score(job):
             return result(_LOW)
         if industrial:
             blockers.append(industrial_note)
-        role, _ = role_points(title, family, entry_title, False)
+        over = unread_years_blocker(family, f"{title}\n{desc}")
+        if over:
+            blockers.insert(0, over)
+            return result(_LOW)
+        entry_snippet = bool(_ENTRY_TEXT_RE.search(_EEO_SENTENCE_RE.sub(" ", desc)))
+        role, _ = role_points(title, family, entry_title, entry_snippet)
         tech, _ = technical_points(family, "", title)
         dom, _ = domain_points(title, "", industrial)
         beh, _, _ = behavior_points("")
-        parts = {"career": role + dom, "technical": tech, "experience": 18, "behavior": beh}
-        total = company_standing.effect(min(sum(parts.values()), CAP_UNREAD), CAP_UNREAD, stood.get("standing"))
+        # Entry-level seats are the ones that have earned him replies, so they sort above other unread titles.
+        parts = {"career": role + dom, "technical": tech, "experience": 22 if entry_title or entry_snippet else 18,
+                 "behavior": beh}
+        ceiling = CAP_UNREAD if entry_title or entry_snippet else CAP_UNREAD_LEVEL
+        total = company_standing.effect(min(sum(parts.values()), ceiling), ceiling, stood.get("standing"))
         state["score"] = total
         state["parts"] = parts
         if total < MEDIUM_AT:
             attach_standing()
             return result(_LOW)
         attach_standing()
-        return result(_MED)
+        return result(_MED, entry_snippet)
 
     if not industrial and industrial_domain(desc):
         industrial = True
@@ -1443,7 +1533,7 @@ def score(job):
 
     # -- experience: 25 points, minus what the posting asks for beyond his history ----------
     exp = WEIGHTS["experience"]
-    sales_y, tech_y, other_y, pref_y = years_required(desc)
+    sales_y, tech_y, other_y, pref_y = years_required(f"{title}\n{desc}")
     if technical_bridge:   # "5+ years" on a forward-deployed or architect seat means engineering years
         tech_y, other_y = max(tech_y, other_y), 0
     stretch = False        # the posting asks for more than he has: worth a look, never high
@@ -1547,7 +1637,7 @@ def score(job):
         cap = min(cap, CAP_SE_UNPROVEN)
         if raw >= HIGH_AT:
             blockers.append("Sales and solutions engineer seats with no entry-level sign top out at medium: "
-                            "none of 34 such applications got a positive reply.")
+                            "only one of your first 44 applications to them led to an interview.")
     total = company_standing.effect(min(raw, cap), cap, stood.get("standing"))
     if cap_why and raw >= HIGH_AT:
         blockers.append(cap_why)

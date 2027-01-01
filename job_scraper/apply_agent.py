@@ -1006,7 +1006,7 @@ class Agent:
                 if text is None:
                     if provider.startswith(("no AI provider", "draft made claims", "draft was not an answer")):
                         self.note_error("ai_draft", provider, job)
-                    text = "I can talk through this in an interview."
+                    text = apply_answers.FILLER
                     meta["outcome"] = "fill"
                     self._keep_generated(job, f, text, "generated")
                     continue
@@ -1032,13 +1032,13 @@ class Agent:
         return str(path)
 
     def _keep_generated(self, job, field, text, source):
-        """Store a written answer and remember it for the next form that asks the same thing."""
+        """Store a written answer. It is remembered for the next form too, unless it was a guess or is for this job only."""
         job["answers"][field.key] = text
         job.setdefault("fields", {}).setdefault(field.key, {})
         job["fields"][field.key].update({"label": field.label, "kind": field.kind, "required": True,
                                           "options": list(getattr(field, "options", []) or []), "outcome": "fill"})
         apply_answers.log_answer(field.label, text, source or "generated", job, path=self.answer_log_path)
-        apply_answers.save_to_bank(field.key, field.label, text, path=self.bank_path)
+        apply_answers.save_to_bank(field.key, field.label, text, path=self.bank_path, by=source or "generated", kind=field.kind)
 
     def _answer_pending(self, job):
         """Write an answer for a question left over from an older run, then clear it."""

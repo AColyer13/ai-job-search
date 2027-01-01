@@ -2,10 +2,11 @@
 
 Every field gets one of five outcomes from `resolve`:
 
-    fill      an answer from Adam's profile or from a question he already answered (the answer bank)
+    fill      an answer Adam wrote, the profile, a standing answer, or one the AI saved earlier (the answer bank)
     consent   a required privacy or terms box, ticked only after Adam approves the whole application
     draft     an essay question the model may draft from the resume, shown to Adam before anything is sent
-    ask       a required question with no stored fact. The agent writes one, cleans the wording, and saves it.
+    ask       a required question with no stored fact. The agent writes one, cleans the wording, and saves it
+              unless it was a guess or holds for this job only.
     skip      an optional field the profile does not cover, left blank
 
 The model never fills a form and never sees a form. It only writes text. A required question with no
@@ -95,12 +96,12 @@ RULES = (
     (r"portfolio|personal (web)?site|^website|other website|^url$", "portfolio"),
     (r"most recent\b.{0,40}\bemployer|\bcurrent employer\b|^current (company|employer)|^(company|employer)$", "current_company"),
     (r"^current (job )?title|^what is your current or previous job title$", "current_title"),
-    (r"^country|country.{0,40}(work|working|perform).{0,20}from|country (do you|are you).{0,25}(live|reside|based|located)|country of residence|in what country do you currently live|what country are you (based|located)", "country"),
+    (r"^country|\bcurrent country\b|\bcountry in which you\b|^preferred work countr|country.{0,40}(work|working|perform).{0,20}from|country (do you|are you).{0,25}(live|reside|based|located)|country of residence|in what country do you currently live|what country are you (based|located)", "country"),
     (r"^(state|province)\b|\blocation state\b|\b(what|which) state (will|do|are|would) you|state (will you be|are you|do you) (working|located|based|living|residing)|state of residence|\bwhich u s state or canadian province do you reside in\b", "state"),
     (r"^county\b", "county"),
-    (r"^(zip|postal)", "zip"),
-    (r"\b(street|mailing|home|current|your) address\b|^address( line 1)?$", "address"),
-    (r"start date|earliest (possible )?start|when (can|could|would) you (start|begin)|notice period|available to start|availability to start|available to begin|when would you be available", "start_date"),
+    (r"^(zip|postal)|\byour (zip|postal) code\b|\b(zip|postal) code of your\b", "zip"),
+    (r"\b(street|mailing|home|current|your) address\b|^address( line 1( \d)?)?$", "address"),
+    (r"start date|earliest (possible )?start|when (can|could|would) you (start|begin)|notice period|available to start|availability to start|^date available|\bavailable for work\b|available to begin|when would you be available", "start_date"),
     (r"^(school|university|college)( name)?$|^institution", "school"),
     (r"^degree( type)?$|^highest (level of )?(education|degree)|^level of education|highest (level of )?(education|degree) you have", "degree"),
     (r"^(discipline|major|field of study)", "major"),
@@ -128,6 +129,28 @@ ESSAY = re.compile(r"\bwhy\b|describe|tell us|tell me|explain|interest|motivat|w
 # Answers that depend on the job or the day. They are asked each time and never saved.
 NEVER_SAVE = re.compile(r"salary|compensation|pay|start date|notice|why|how did you hear|source|interest|describe|"
                         r"cover letter|anything else|additional", re.I)
+# The same, for questions about this job's place and for dates: "do you live in the listed location" is a yes for one
+# job and a no for the next, and a date typed in November is wrong in December.
+JOB_OR_DAY = re.compile(r"\b(listed|specified|posted|this|following|the job'?s?) (job |work )?(location|countr|office|state|cit(y|ies)\b|region)|"
+                        r"(?<!microsoft )\boffices?\b|\bcommut|\bearliest\b|\bdate\b|\btime to start\b|\bavailable\b", re.I)
+# A label that names no question. The answer to one form's "Select" or "To" says nothing about the next form's.
+BARE_LABEL = re.compile(r"(please )?(select|choose|category|authori[sz]ation|from|to|type|other|option|answer|response|required)( one| an option)?( \d+)?", re.I)
+FILLER = "I can talk through this in an interview."
+# What `generate_answer` and `draft` report when no model wrote the answer, so it is only a guess that fills the box.
+_GUESS = re.compile(r"generated|resume$|base cover letter|no AI provider|needs facts|draft (made|was)|the provider answered", re.I)
+
+
+def one_form_only(label, answer, kind=""):
+    """Why an answer is for this form only, or ''. Such an answer is never saved, and an old saved one is ignored."""
+    if kind == "file" or re.match(r"[A-Za-z]:\\", str(answer or "")):
+        return "a file"
+    if str(answer or "").startswith(FILLER.rstrip(".")):
+        return "not an answer"
+    if BARE_LABEL.fullmatch(normalize_label(label or "")):
+        return "the label names no question"
+    if JOB_OR_DAY.search(label or ""):
+        return "it depends on the job or the day"
+    return ""
 
 
 def load_profile(path=None):
@@ -145,15 +168,21 @@ def load_bank(path=None):
         return {}
 
 
-def save_to_bank(key, label, answer, bank=None, path=None):
-    """Remember an answer Adam gave, unless it changes with the job."""
+def save_to_bank(key, label, answer, bank=None, path=None, by="AI", kind=""):
+    """Remember an answer for the next form, unless it changes with the job or was only a guess.
+
+    `by` is who wrote it: Adam, or the provider or reason `generate_answer` gave. Only an answer by Adam outranks the
+    standing answers (see `resolve`).
+    """
     if draft_problem(answer):
+        return False
+    if by != "Adam" and (_GUESS.match(str(by or "")) or one_form_only(label, answer, kind)):
         return False
     reusable_experience = re.search(r"^describe your experience (with|using|in)\b", label or "", re.I) and not re.search(r"this role|our company|salary|compensation", label or "", re.I)
     if NEVER_SAVE.search(label or "") and not reusable_experience:
         return False
     bank = load_bank(path) if bank is None else bank
-    bank[key] = {"label": label, "answer": answer, "saved": date.today().isoformat()}
+    bank[key] = {"label": label, "answer": answer, "saved": date.today().isoformat(), "by": by}
     path = Path(path or BANK_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(bank, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -194,7 +223,7 @@ def saved_by_concept(label, bank):
         return None  # US work permission does not establish permission in another country
     if not concept:
         return None
-    answers = {entry.get("answer") for entry in bank.values() if concept_of(entry.get("label")) == concept}
+    answers = {entry.get("answer") for entry in bank.values() if entry.get("by") == "Adam" and concept_of(entry.get("label")) == concept}
     return answers.pop() if len(answers) == 1 else None  # two different saved answers: ask, never pick one
 
 
@@ -217,7 +246,7 @@ def posting_pay(description):
 
 ADULT = re.compile(r"\b(at least|over|older than|minimum age of)\s+(18|eighteen)\b|\bover the age of\s+(18|eighteen)\b|\b(18|eighteen)\s*(years|yrs)?\s*(of age )?(or older|or over|\+)|legal (working )?age", re.I)
 BACKGROUND = re.compile(r"(consent|agree|willing|able|comfortable|submit|undergo|authori[sz]e).{0,60}(background|reference) (check|screen|investigation)", re.I)
-HEARD = re.compile(r"how did you(?: \w+){0,3} (hear|find|learn)|where did you (hear|find|learn)|source of (your )?application|how did you first learn", re.I)
+HEARD = re.compile(r"how did you(?: \w+){0,3} (hear|find|learn)|where did you(?: \w+){0,2} (hear|find|learn)|source of (your )?application|how did you first learn", re.I)
 HEARD_OPTION = (re.compile(r"linkedin", re.I), re.compile(r"job (board|site|posting)|indeed|online|internet|website", re.I))
 YEARS = re.compile(r"\byears?\b.{0,40}\bexperience\b|\bexperience\b.{0,40}\byears\b|how many years", re.I)
 SALES_TOPIC = re.compile(r"\b(sales|selling|business development|account (executive|management)|b2b|saas sales|prospecting|demos?)\b", re.I)
@@ -322,6 +351,115 @@ def _yes_choice(field):
         return next((o for o in options if re.match(r"yes\b", o, re.I) and not re.search(r"\b(not|do not|don't)\b", o, re.I)), None)
     if field.kind in ("text", "textarea", "radio", "select", "combobox", "number"):
         return "Yes"
+    return None
+
+
+_WILL_MOVE = re.compile(r"\brelocat\w*", re.I)
+_WONT_MOVE = re.compile(r"\b(no|not|cannot|unable|unwilling|assist\w*|package|reimburs\w*|support|expenses)\b(?!.{0,60}\bbut\b)|n't\b", re.I)
+_LIVES_THERE = re.compile(r"\b(i live|currently located|already (live|located)|live nearby|local)\b", re.I)
+_NEARBY = re.compile(r"\b(twin cities|minneapolis|edina|bloomington|eden prairie|minnetonka|hopkins|plymouth|maple grove|"
+                     r"golden valley|st\.? louis park|richfield|wayzata|chanhassen|chaska)\b", re.I)
+_BY_JOB = re.compile(r"\b(listed|specified|posted|job'?s?) (job |work )?location\b", re.I)
+_OFFICE = re.compile(r"\bin[- ]office\b|(?<!microsoft )\boffices?\b|\bon ?-?site\b", re.I)
+_OFFICE_ASK = re.compile(r"\b(days?|times)\b.{0,20}\bweek\b|\bcommut|\brequire", re.I)
+
+
+_OFFICE_OTHER = re.compile(r"accommodat|sponsor|\bvisa\b|clearance|assist|^\W*have you|\bexperience\b", re.I)
+# Sales wording that is not the B2B sales and business development he did: no years are claimed for these.
+_OTHER_SALES = re.compile(r"\bpre[- ]?sales|consult|solutions?\b|architect|implementation|support|customer success|manag(er|ing)", re.I)
+
+
+def _relocation_choice(field, job):
+    """The listed option that says he will relocate, or that he lives nearby when the job is in the Twin Cities."""
+    movers = [o for o in field.options if _WILL_MOVE.search(o) and not _WONT_MOVE.search(o)]
+    if not movers:
+        return None
+    if _NEARBY.search((job or {}).get("location") or ""):
+        near = next((o for o in field.options if _LIVES_THERE.search(o) and not re.search(r"\bnot\b|n't\b", o, re.I)), None)
+        if near:
+            return near
+    return movers[0]
+
+
+def _years_option(field, years):
+    """The listed range that starts at `years`, else the lowest one that contains it. None when none does."""
+    fits = []
+    for option in field.options:
+        low, high = None, None
+        text = option.replace("\u2013", "-").replace("\u2014", "-")
+        span = re.search(r"(\d+)\s*(?:-|to)\s*(\d+)", text)
+        single = re.search(r"\d+", text)
+        if span:
+            low, high = int(span.group(1)), int(span.group(2))
+        elif single and re.search(r"less than|under|<|fewer|up to", text, re.I):
+            low, high = 0, int(single.group()) - 1
+        elif single and re.search(r"\+|or more|more than|over", text, re.I):
+            low, high = int(single.group()), 99
+        elif single:
+            low = high = int(single.group())
+        if low is not None and low <= years <= high:
+            fits.append((low != years, low, option))
+    return min(fits)[2] if fits else None
+
+
+def _always_true(field, profile, job=None):
+    """Required questions the model got wrong and then reused, each with one right answer. (value, source) or None.
+
+    Found 2026-12-31 in the saved answers: "No" to relocating, "No" to a high-school diploma, "No" to a policy that said
+    "indicate Yes if you have read and agree", November as the month he graduated, and an old date as today's.
+    """
+    label, options, key = field.label or "", list(field.options), field.key or ""
+    today = date.today().strftime("%m/%d/%Y")
+    text_box = field.kind in ("text", "textarea") and not options
+    if re.fullmatch(r"(today s |todays |current |signature )?date( signed)?( mm dd yyyy)?( \d)?", key) and (text_box or field.kind == "date"):
+        return today, "profile"
+    if text_box and re.search(r"type your (full )?name and (the|today'?s) date", label, re.I):
+        return f"{profile['full_name']}, {today}", "profile"
+    if re.fullmatch(r"end date month( \d)?", key) and options:
+        month = best_option(options, "May")
+        return (month, "profile") if month else None  # the degree, May 2019; "end date year" already answers 2019
+    if text_box and re.search(r"\bmiddle name\b", label, re.I):
+        return profile.get("middle_name") or "N/A", "profile"
+    if re.search(r"\bhigh school diploma\b|\bged\b", label, re.I) and not re.search(r"\bhighest\b|\bonly\b", label, re.I):
+        yes = _yes_choice(field)
+        return (yes, "profile") if yes else None
+    if re.search(r"^\W*ai policy\b|\bconfirm (that )?you (understand|agree|have read|are (happy|comfortable))\b|\bi certify\b", label, re.I):
+        agree = _yes_choice(field) if not options else next(
+            (o for o in options if re.match(r"(yes|i (agree|certify|acknowledge|understand|confirm)|agree|confirm)\b", o, re.I)
+             and not re.search(r"\bnot\b|n't\b", o, re.I)), None)
+        return (agree, "profile") if agree else None
+    if re.search(r"\b(related to|relatives?|family members?)\b", label, re.I) and re.search(r"\b(employee|employed|works?|working)\b", label, re.I):
+        no = _no_choice(field)
+        return (no, "profile") if no else None
+    if re.search(r"\bfollowing countries\b", label, re.I) and LIVE_THERE.search(label) and re.search(r"\b[Uu]nited [Ss]tates\b|\bUSA?\b|\bU\.S\.", label):
+        yes = _yes_choice(field)
+        return (yes, "profile") if yes else None
+    if YEARS.search(label) and options and not re.search(r"\b(paid|professional|title)\b", label, re.I) and not NOT_HELD.search(label):
+        sales, building = SALES_TOPIC.search(label), ENGINEERING_TOPIC.search(label)
+        if bool(sales) != bool(building) and not (sales and _OTHER_SALES.search(label)):
+            pick = _years_option(field, 5 if sales else 1)
+            return (pick, "profile") if pick else None
+    # Where the job is. He will relocate anywhere and work on-site or hybrid, so the choice that says so is always true.
+    if options and not re.search(r"\brelocation (assistance|package|support)\b", label, re.I):
+        move = _relocation_choice(field, job)
+        if move:
+            return move, "profile"
+    lives_near = re.search(r"\byou\b.{0,40}\b(live|living|reside|residing|located|based|within)\b", label, re.I) and not re.search(r"\brelocat|\bwilling\b", label, re.I)
+    if (_OFFICE.search(label) and _OFFICE_ASK.search(label) and not UNWILLING.search(label)
+            and not _OFFICE_OTHER.search(label) and not lives_near):
+        yes = _yes_choice(field)
+        return (yes, "profile") if yes else None
+    if _BY_JOB.search(label) and LIVE_THERE.search(label):
+        if _WILL_MOVE.search(label):
+            yes = _yes_choice(field)
+            return (yes, "profile") if yes else None
+        where = (job or {}).get("location") or ""
+        if not where:
+            return None
+        here = _NEARBY.search(where) or HERE.search(where) or re.fullmatch(
+            r"\W*(remote\W*)?(in |within )?(the )?(united states( of america)?|usa?|u\.s\.a?\.?|nationwide|anywhere)(\W*remote)?\W*", where, re.I)
+        pick = _yes_choice(field) if here else _no_choice(field)
+        return (pick, "profile") if pick else None
     return None
 
 
@@ -792,8 +930,35 @@ def standing_answer(field, job=None):
     return None
 
 
+def _saved_answer(field, bank):
+    """The saved answer that fits this field, else None. One that is for one form only, or not on its list, is ignored."""
+    entry = bank.get(field.key) or {}
+    answer = entry.get("answer")
+    if answer in (None, ""):
+        return None
+    by = str(entry.get("by") or "")
+    if by != "Adam" and (_GUESS.match(by) or one_form_only(field.label or entry.get("label"), answer, field.kind)):
+        return None
+    whole_list = field.options and (field.kind in ("radio", "select") or (field.kind == "combobox" and len(field.options) < LIST_CUT))
+    if whole_list and best_option(list(field.options), answer) is None:
+        return None
+    return answer
+
+
 def resolve(field, profile, bank, standard=None, job=None):
-    """(outcome, value, source) for one field. See the module doc for the outcomes."""
+    """(outcome, value, source) for one field. See the module doc for the outcomes.
+
+    An answer Adam wrote wins. The profile, the rules and the standing answers come next, and an answer the AI saved is
+    used only when they have none: one wrong AI answer was once sent to every form that asked the same thing.
+    """
+    saved = _saved_answer(field, bank)
+    if saved is not None and bank[field.key].get("by") != "Adam":
+        ruled = _resolve(field, profile, {}, standard, job) if field.required else ("ask", None, "")
+        return ruled if ruled[0] in ("fill", "consent", "giveup") else ("fill", saved, "saved")
+    return _resolve(field, profile, bank, standard, job)
+
+
+def _resolve(field, profile, bank, standard, job):
     key, label = field.key, field.label or ""
     if field.kind == "file":
         if re.search(r"autofill", label, re.I) or not label:
@@ -827,8 +992,12 @@ def resolve(field, profile, bank, standard=None, job=None):
             return "fill", value, "profile"
     if re.search(r"cover letter", key):
         return ("draft", None, "") if field.required else ("skip", None, "")
-    if key in bank:
-        return "fill", bank[key]["answer"], "saved"
+    saved = _saved_answer(field, bank)
+    if saved is not None:
+        return "fill", saved, "saved"
+    settled = _always_true(field, profile, job) if field.required else None
+    if settled:
+        return "fill", settled[0], settled[1]
     if STRONG_AUTHORIZED.search(label) and re.search(r"without.{0,40}(requir\w+.{0,20})?sponsor", label, re.I):
         authorized = saved_by_concept("Are you authorized to work in the United States?", bank)
         sponsorship = saved_by_concept("Do you require sponsorship?", bank)
@@ -982,6 +1151,7 @@ FOCUS_RULES = """How to answer:
 - Short questions get short answers.
 - Write as Adam, in the first person. Never mention the resume, these rules or a "closest fact"."""
 
+LIST_CUT = 40  # apply_forms reads at most this many choices of a dropdown, so a long one may hold the right answer unseen
 SHORT_LABEL_WORDS = 5
 
 
@@ -1295,6 +1465,8 @@ def generate_answer(field, profile, job, run):
     if run is not None:
         text, provider = draft(question, posting, run, "answer")
     if options:
+        if text and field.kind == "combobox" and len(options) >= LIST_CUT and len(text) <= 60 and best_option(options, text) is None:
+            return text, provider  # the list was cut short: the form filler types this and picks from the full list
         picked = (listed_option(field, text or "") or _option_in_resume(options)
                   or _closest_option(options, text or label) or options[0])
         return picked, provider or "generated"
@@ -1303,4 +1475,4 @@ def generate_answer(field, profile, job, run):
     letter = base_cover_letter()
     if letter and ESSAY.search(label):
         return letter, "base cover letter"
-    return "I can talk through this in an interview.", "generated"
+    return FILLER, "generated"
